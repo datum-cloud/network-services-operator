@@ -6,15 +6,31 @@
   "packageRules": [
     {
       "description": "go.mod replaces multicluster-runtime with the datum-cloud fork, so moving the upstream require changes nothing that builds and drifts away from the fork's API",
-      "matchManagers": ["gomod"],
-      "matchPackageNames": ["sigs.k8s.io/multicluster-runtime"],
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "sigs.k8s.io/multicluster-runtime"
+      ],
       "enabled": false
     },
     {
       "description": "Newer go-control-plane contrib commits remove dlb/v3alpha, which Envoy Gateway's conformance tests still import; hold contrib and ratelimit until Envoy Gateway drops it",
-      "matchManagers": ["gomod"],
-      "matchPackageNames": ["github.com/envoyproxy/go-control-plane/contrib", "github.com/envoyproxy/go-control-plane/ratelimit"],
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/envoyproxy/go-control-plane/contrib",
+        "github.com/envoyproxy/go-control-plane/ratelimit"
+      ],
       "enabled": false
+    },
+    {
+      "description": "Helm 4 breaks e2e shard 1 (the billing usage collector is not rendered); stay on 3.x until datum-cloud/network-services-operator#994 is fixed",
+      "matchDepNames": [
+        "helm"
+      ],
+      "allowedVersions": "<4.0.0"
     }
   ]
 }

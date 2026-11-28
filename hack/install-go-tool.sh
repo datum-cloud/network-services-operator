@@ -31,17 +31,17 @@ if [ ! -x "$target" ]; then
         asset="kyverno/chainsaw/releases/download/$version/chainsaw_linux_amd64.tar.gz"
         digest=295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c
         ;;
-      github.com/cert-manager/cmctl/v2@v2.1.1)
+      github.com/cert-manager/cmctl/v2@v2.6.2)
         asset="cert-manager/cmctl/releases/download/$version/cmctl_linux_amd64"
-        digest=41d96165d5654f6988c48681deabd9cb1622a0d0ebd049f1a459e7e8877afea3
+        digest=690f38f71bb5540ea98bc6a33e1ab0caad246a3c2b932a84d4671369b6736fe4
         ;;
       sigs.k8s.io/kustomize/kustomize/v5@v5.5.0)
         asset="kubernetes-sigs/kustomize/releases/download/kustomize/$version/kustomize_${version}_linux_amd64.tar.gz"
         digest=6703a3a70a0c47cf0b37694030b54f1175a9dfeb17b3818b623ed58b9dbc2a77
         ;;
-      sigs.k8s.io/kind@v0.32.0)
+      sigs.k8s.io/kind@v0.33.0)
         asset="kubernetes-sigs/kind/releases/download/$version/kind-linux-amd64"
-        digest=50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+        digest=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
         ;;
       github.com/google/go-containerregistry/cmd/crane@v0.21.7)
         asset="google/go-containerregistry/releases/download/$version/go-containerregistry_Linux_x86_64.tar.gz"

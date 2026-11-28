@@ -20,9 +20,9 @@ vars:
     sh: echo "${TMPDIR:-/tmp}"
   REPO:
     sh: pwd
-  # Pinned-to-prod tooling. We use an explicit kind v0.32.0 binary because it
+  # Pinned-to-prod tooling. We use an explicit kind v0.33.0 binary because it
   # ships the node image production runs, which the checked-in bin/kind predates.
-  KIND: '{{.REPO}}/bin/kind-v0.32.0'
+  KIND: '{{.REPO}}/bin/kind-v0.33.0'
   KUSTOMIZE: '{{.REPO}}/bin/kustomize'
   CMCTL: '{{.REPO}}/bin/cmctl'
   KARMADACTL: '{{.REPO}}/bin/karmadactl'
@@ -111,12 +111,12 @@ vars:
 tasks:
 
   tools:
-    desc: "Install the pinned tool binaries this env needs into bin/ (kind v0.32.0, karmadactl, kustomize, cmctl, chainsaw, crane). Idempotent — skips a tool whose pinned version is already there. Lets CI and a clean checkout bring up the env without hand-placed binaries. With CI_RELEASE_TOOLS=1 on Linux x86_64, the Go tools come from their release binaries, each checked against its SHA-256 (hack/install-go-tool.sh); elsewhere `go install` builds them."
+    desc: "Install the pinned tool binaries this env needs into bin/ (kind v0.33.0, karmadactl, kustomize, cmctl, chainsaw, crane). Idempotent — skips a tool whose pinned version is already there. Lets CI and a clean checkout bring up the env without hand-placed binaries. With CI_RELEASE_TOOLS=1 on Linux x86_64, the Go tools come from their release binaries, each checked against its SHA-256 (hack/install-go-tool.sh); elsewhere `go install` builds them."
     vars:
-      KIND_TOOL_VERSION: v0.32.0
+      KIND_TOOL_VERSION: v0.33.0
       KARMADACTL_VERSION: v1.15.2
       KUSTOMIZE_VERSION: v5.5.0
-      CMCTL_VERSION: v2.1.1
+      CMCTL_VERSION: v2.6.2
       CHAINSAW_VERSION: v0.2.15
     cmds:
       - mkdir -p {{.REPO}}/bin

@@ -48,9 +48,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
         with:
-          # kustomize v5.5.0 probes helm with `helm version -c`; the -c shorthand
-          # was removed in helm 3.13, so pin to the last release that accepts it.
-          version: v3.12.3
+          version: v3.22.1
 
       # The same installer the federated workflow uses. An explicit `make` list
       # here meant the two workflows disagreed about which binaries exist, and
@@ -72,7 +70,7 @@ jobs:
         run: |
           set +e
           UKC=${TMPDIR}/.kind-nso-upstream.yaml
-          bin/kind-v0.32.0 get kubeconfig --name nso-upstream > "${UKC}"
+          bin/kind-v0.33.0 get kubeconfig --name nso-upstream > "${UKC}"
           echo "::group::Upstream NSO manager"
           KUBECONFIG="${UKC}" kubectl -n network-services-operator-system get pods -o wide
           KUBECONFIG="${UKC}" kubectl -n network-services-operator-system describe deploy network-services-operator-controller-manager
@@ -104,7 +102,7 @@ jobs:
           hack/ipam-project-kubectl.sh project-beta get ipclasses,ippools -o wide
           echo "::endgroup::"
           KC=${TMPDIR}/.kind-nso-downstream.yaml
-          bin/kind-v0.32.0 get kubeconfig --name nso-downstream > "${KC}"
+          bin/kind-v0.33.0 get kubeconfig --name nso-downstream > "${KC}"
           export KUBECONFIG="${KC}"
           echo "::group::GatewayClasses"
           kubectl get gatewayclass -o wide

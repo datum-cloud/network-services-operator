@@ -37,6 +37,7 @@ vars:
   K8S_NODE_IMAGE: kindest/node:v1.35.5@sha256:ce977ae6d65918d0b58a5f8b5e940429c2ce42fa3a5619ec2bbc60b949c0ac95
   # Gateway control-plane version, matching production. The extension-server SDK
   # version is paired with it deliberately, also matching production.
+  # renovate: datasource=docker depName=gateway-helm packageName=docker.io/envoyproxy/gateway-helm
   ENVOY_GATEWAY_VERSION: 1.9.4
   EG_SDK_VERSION: v1.8.1
   # The production edge WAF image, which the data plane references. amd64-only;

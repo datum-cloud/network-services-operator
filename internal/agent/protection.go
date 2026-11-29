@@ -31,17 +31,32 @@ func protectionFor(
 		return ProtectionView{}
 	}
 
-	for i := range policies {
-		policy := &policies[i]
-		if !spec.TPPTargetsProxy(policy, proxy.Name) {
-			continue
-		}
+	return protectionView(policies, proxy)
+}
+
+func protectionView(policies []networkingv1alpha.TrafficProtectionPolicy, proxy *networkingv1alpha.HTTPProxy) ProtectionView {
+	prot := spec.ResolveProtection(proxy, policies)
+	if tpp := prot.Uniform(); tpp != nil {
 		return ProtectionView{
 			Attached: true,
-			Policy:   policy.Name,
-			Mode:     spec.TPPMode(policy),
-			Paranoia: spec.TPPParanoia(policy),
+			Policy:   tpp.Name,
+			Mode:     spec.TPPMode(tpp),
+			Paranoia: spec.TPPParanoia(tpp),
 		}
 	}
-	return ProtectionView{}
+	if !prot.Mixed() {
+		return ProtectionView{}
+	}
+	v := ProtectionView{Attached: true, Mixed: true}
+	for _, r := range prot.Rules {
+		rv := ProtectionRuleView{Rule: r.Rule}
+		if r.Policy != nil {
+			rv.Policy = r.Policy.Name
+			rv.Mode = spec.TPPMode(r.Policy)
+			rv.Paranoia = spec.TPPParanoia(r.Policy)
+		}
+		v.Rules = append(v.Rules, rv)
+	}
+	v.Unprotected = prot.Unprotected()
+	return v
 }

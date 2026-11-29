@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -20,6 +19,7 @@ import (
 	networkingv1alpha1 "go.datum.net/network-services-operator/api/v1alpha1"
 	"go.datum.net/network-services-operator/internal/connectorbinding"
 	"go.datum.net/network-services-operator/internal/downstreamclient"
+	"go.datum.net/network-services-operator/internal/tppresolve"
 )
 
 // BuildPolicyIndexFromClient constructs the per-call in-memory policy index
@@ -100,14 +100,7 @@ func populateFromClient(ctx context.Context, cl client.Client, idx *PolicyIndex,
 	}
 	// Sort for stable precedence: older creation timestamp wins; ties broken
 	// by name. This matches the NSO reconciler's policy ordering.
-	sort.Slice(tppList.Items, func(i, j int) bool {
-		ti := tppList.Items[i].CreationTimestamp
-		tj := tppList.Items[j].CreationTimestamp
-		if !ti.Equal(&tj) {
-			return ti.Before(&tj)
-		}
-		return tppList.Items[i].Name < tppList.Items[j].Name
-	})
+	tppresolve.Sort(tppList.Items)
 	for i := range tppList.Items {
 		tpp := &tppList.Items[i]
 		// Index policies by their downstream replica namespace. Replica namespace

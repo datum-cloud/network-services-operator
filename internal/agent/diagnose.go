@@ -170,7 +170,17 @@ type Diagnosis struct {
 
 // ProtectionView reports whether traffic is being inspected.
 type ProtectionView struct {
-	Attached bool   `json:"attached"`
+	Attached    bool                 `json:"attached"`
+	Policy      string               `json:"policy,omitempty"`
+	Mode        string               `json:"mode,omitempty"`
+	Paranoia    int                  `json:"paranoia,omitempty"`
+	Mixed       bool                 `json:"mixed,omitempty"`
+	Rules       []ProtectionRuleView `json:"rules,omitempty"`
+	Unprotected []string             `json:"unprotected,omitempty"`
+}
+
+type ProtectionRuleView struct {
+	Rule     string `json:"rule"`
 	Policy   string `json:"policy,omitempty"`
 	Mode     string `json:"mode,omitempty"`
 	Paranoia int    `json:"paranoia,omitempty"`

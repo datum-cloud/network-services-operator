@@ -34,7 +34,7 @@ require (
 	go.miloapis.com/activity v0.7.4
 	go.miloapis.com/dns v0.16.1
 	go.miloapis.com/instrumentation v0.6.0
-	go.miloapis.com/locations v0.0.9
+	go.miloapis.com/locations v0.0.10
 	go.miloapis.com/milo v0.36.29
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
 	go.opentelemetry.io/otel v1.47.0

@@ -712,8 +712,8 @@ go.miloapis.com/instrumentation v0.6.0 h1:ZFNYToZWX+XJoYrLZ/VLALmqO2F3+mOUcIFeRz
 go.miloapis.com/instrumentation v0.6.0/go.mod h1:2cwTwVrzdim2RIRr+NvWX3XiZN24lD0uV8Gr/BFbHiw=
 go.miloapis.com/ipam v0.5.6 h1:Pa/h7j1PIZrRPOAVlFLVQFZwiACwSnRoGUrAhep7T0w=
 go.miloapis.com/ipam v0.5.6/go.mod h1:h9wEaamEXsaM0x/i4Znd7lXUWQEci9Q/8piZiXn3pz8=
-go.miloapis.com/locations v0.0.9 h1:oXEY+LogeeGmKEaDfuORkHmnJRBAtHuwJ90RJkXqh9c=
-go.miloapis.com/locations v0.0.9/go.mod h1:EgmCvmvAQCGaSGch+N8D/SFBuiJUSlwwAy3JnSNccbI=
+go.miloapis.com/locations v0.0.10 h1:rlWT6px3z+ArebRZRke1s9qeDZ09fvueJPBLoaP2700=
+go.miloapis.com/locations v0.0.10/go.mod h1:bppkYgRams51SZGN2MomD6S9LaI7pO4W+m84QoCzhQk=
 go.miloapis.com/milo v0.36.29 h1:74ZIh+kBJp5DxfTIrwQbjfuTrloNYBMxkKr9sNBre4E=
 go.miloapis.com/milo v0.36.29/go.mod h1:b+J+pW7jk9zQ4pS2hIqTbxg6592SD+qkf+Q8HJ/MEiY=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=

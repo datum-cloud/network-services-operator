@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -556,7 +555,13 @@ func (r *DomainReconciler) attemptHTTPVerification(
 	logger.Info("looking for HTTP token", "url", domainStatus.Verification.HTTPToken.URL)
 	responseBody, httpResponse, err := r.httpGet(ctx, domainStatus.Verification.HTTPToken.URL)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such host") || strings.Contains(err.Error(), "connection refused") {
+		if errors.Is(err, errVerificationAddressNotPublic) {
+			logger.Info("refused to fetch the HTTP token from a non-public address", "error", err.Error())
+			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonAddressNotPublic
+			verifiedHTTPCondition.Message = "The HTTP token URL, or a redirect it returned, leads to a non-public address, " +
+				"and verification connects only to public addresses. " +
+				"Serve the token from a public address, or verify with the TXT record."
+		} else if strings.Contains(err.Error(), "no such host") || strings.Contains(err.Error(), "connection refused") {
 			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonPendingVerification
 			verifiedHTTPCondition.Message = "unable to establish connection with HTTP token endpoint"
 		} else if strings.Contains(err.Error(), "timeout") || strings.Contains(err.Error(), "deadline exceeded") {
@@ -575,53 +580,26 @@ func (r *DomainReconciler) attemptHTTPVerification(
 
 		expectedContent := domainStatus.Verification.HTTPToken.Body
 		actualContent := strings.TrimSpace(string(responseBody))
-		if actualContent == expectedContent {
+		switch {
+		case actualContent == expectedContent:
 			verifiedHTTPCondition.Status = metav1.ConditionTrue
 			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonVerified
 			verifiedHTTPCondition.Message = "HTTP token verification successful"
-		} else {
+		case strings.Contains(actualContent, expectedContent):
 			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonVerificationRecordContentMismatch
-			verifiedHTTPCondition.Message = fmt.Sprintf("HTTP token content mismatch. Expected %q, got %q", expectedContent, actualContent)
+			verifiedHTTPCondition.Message = fmt.Sprintf(
+				"HTTP token content mismatch. The response body contains %q with other content around it; serve only the token.",
+				expectedContent)
+		default:
+			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonVerificationRecordContentMismatch
+			verifiedHTTPCondition.Message = fmt.Sprintf(
+				"HTTP token content mismatch. Expected the response body to be %q.", expectedContent)
 		}
 		logger.Info(verifiedHTTPCondition.Message)
 	} else {
 		verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonVerificationUnexpectedResponse
 		verifiedHTTPCondition.Message = fmt.Sprintf("unexpected status code from HTTP token endpoint. HTTP %d", httpResponse.StatusCode)
 	}
-}
-
-// defaultHTTPGet is the default HTTP GET implementation for verification
-func defaultHTTPGet(ctx context.Context, url string) ([]byte, *http.Response, error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating request: %w", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("executing request: %w", err)
-	}
-	defer func() {
-		// Avoid linter violation and exception
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp, nil
-	}
-
-	// Limit response body to 1KB to prevent malicious responses
-	limitedReader := io.LimitReader(resp.Body, 1024)
-	body, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return nil, resp, fmt.Errorf("reading response body: %w", err)
-	}
-
-	return body, resp, nil
 }
 
 // reconcileRegistration keeps Status.Registration fresh and schedules independent timers.
@@ -733,7 +711,7 @@ func (r *DomainReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.mgr = mgr
 
 	r.timeNow = time.Now
-	r.httpGet = defaultHTTPGet
+	r.httpGet = newHTTPVerificationGet(refuseNonPublicAddress)
 	r.lookupTXT = net.DefaultResolver.LookupTXT
 
 	registryCfg := r.Config.DomainRegistration.RegistryData

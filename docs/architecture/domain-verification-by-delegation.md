@@ -59,7 +59,7 @@ status, so neither waits on its own output.
 | Domain reconciler | `internal/controller/domain_controller.go` | Watches `Domain` and `DNSZone`. Runs the zone check, then TXT and HTTP. |
 | Zone verdict | `attemptDNSZoneVerification` | Decides `VerifiedDNSZone` from served zones and the delegation. |
 | Delegation resolver | `internal/delegation` | Reads delegations from the parent zone's servers, with an RDAP fallback. |
-| TXT and HTTP checks | `attemptDNSVerification`, `attemptHTTPVerification` | Verify a `Domain` from a TXT record or an HTTP token. |
+| TXT and HTTP checks | `attemptDNSVerification`, `attemptHTTPVerification` | Verify a `Domain` from a TXT record or an HTTP token. The HTTP check connects only to public addresses, on every redirect. |
 | Registration client | `internal/registrydata` | Registration data, RDAP nameservers for the fallback, and IP registrant enrichment. |
 | Hostname gate | `wildcard_ownership.go`, `gateway_controller.go`, and its copy in `internal/cmd/alb/spec/verification.go` | Admits a hostname on a verified `Domain`, and a wildcard on `VerifiedDNS` or `VerifiedDNSZone`. |
 | Gateway DNS | `gateway_dns_controller.go` | Writes records when the zone has DNS authority, from `status.nameservers`. |

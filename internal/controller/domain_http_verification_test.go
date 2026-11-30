@@ -145,6 +145,13 @@ func TestHTTPVerificationGet(t *testing.T) {
 	}
 	assert.Zero(t, internal.conns.Load(), "the guard must refuse before any connection reaches the internal server")
 
+	t.Run("production guard refuses the server the test guard allows", func(t *testing.T) {
+		before := public.conns.Load()
+		_, _, err := newPublicHTTPVerificationGet()(context.Background(), public.URL+"/token")
+		assert.ErrorIs(t, err, errVerificationAddressNotPublic)
+		assert.Equal(t, before, public.conns.Load())
+	})
+
 	t.Run("public URL", func(t *testing.T) {
 		body, resp, err := httpGet(context.Background(), public.URL+"/token")
 		require.NoError(t, err)
@@ -180,7 +187,7 @@ func TestAttemptHTTPVerificationStatus(t *testing.T) {
 		{
 			name:          "non-public address",
 			url:           fmt.Sprintf("http://localhost:%d/", internal.port(t)),
-			httpGet:       newHTTPVerificationGet(refuseNonPublicAddress),
+			httpGet:       newPublicHTTPVerificationGet(),
 			wantReason:    networkingv1alpha.DomainReasonAddressNotPublic,
 			forbiddenText: []string{"127.0.0.1", "::1", "localhost", "loopback", "internal-secret"},
 		},

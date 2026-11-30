@@ -30,6 +30,10 @@ func refuseNonPublicAddress(address netip.AddrPort) error {
 	return nil
 }
 
+func newPublicHTTPVerificationGet() func(ctx context.Context, url string) ([]byte, *http.Response, error) {
+	return newHTTPVerificationGet(refuseNonPublicAddress)
+}
+
 func newHTTPVerificationGet(
 	refuse func(netip.AddrPort) error,
 ) func(ctx context.Context, url string) ([]byte, *http.Response, error) {

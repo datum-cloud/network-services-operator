@@ -711,7 +711,7 @@ func (r *DomainReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.mgr = mgr
 
 	r.timeNow = time.Now
-	r.httpGet = newHTTPVerificationGet(refuseNonPublicAddress)
+	r.httpGet = newPublicHTTPVerificationGet()
 	r.lookupTXT = net.DefaultResolver.LookupTXT
 
 	registryCfg := r.Config.DomainRegistration.RegistryData

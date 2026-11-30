@@ -27,8 +27,11 @@ const (
 	testConnectorUID       = "00000000-0000-0000-0000-000000000abc"
 
 	testRelayURL = "https://relay.example.com"
-	testIPv4     = "192.0.2.1"
-	testIPv6     = "2001:db8::1"
+	testDocIPv4  = "192.0.2.1"
+	testDocIPv6  = "2001:db8::1"
+
+	testPublicIPv4 = "1.1.1.1"
+	testPublicIPv6 = "2606:4700:4700::1111"
 )
 
 func newReconciler() *IrohDNSReconciler {
@@ -70,6 +73,14 @@ func newConnector(pk *networkingv1alpha1.ConnectorConnectionDetailsPublicKey) *n
 	return c
 }
 
+func txtContents(drs *dnsv1alpha1.DNSRecordSet) []string {
+	contents := make([]string, 0, len(drs.Spec.Records))
+	for _, rec := range drs.Spec.Records {
+		contents = append(contents, rec.TXT.Content)
+	}
+	return contents
+}
+
 func TestBuildDesiredRecordSet_StatusGating(t *testing.T) {
 	tests := []struct {
 		name string
@@ -95,7 +106,7 @@ func TestBuildDesiredRecordSet_StatusGating(t *testing.T) {
 			name: "id with addresses only — publishes",
 			pk: &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
 				Id:        testEndpointHex,
-				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testIPv4, Port: 8080}},
+				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testPublicIPv4, Port: 8080}},
 			},
 			want: true,
 		},
@@ -104,7 +115,7 @@ func TestBuildDesiredRecordSet_StatusGating(t *testing.T) {
 			pk: &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
 				Id:        testEndpointHex,
 				HomeRelay: testRelayURL,
-				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testIPv4, Port: 8080}},
+				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testPublicIPv4, Port: 8080}},
 			},
 			want: true,
 		},
@@ -130,8 +141,8 @@ func TestBuildDesiredRecordSet_RecordContents(t *testing.T) {
 		Id:        testEndpointHex,
 		HomeRelay: testRelayURL,
 		Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
-			{Address: testIPv4, Port: 8080},
-			{Address: testIPv6, Port: 9090},
+			{Address: testPublicIPv4, Port: 8080},
+			{Address: testPublicIPv6, Port: 9090},
 		},
 	})
 
@@ -164,15 +175,11 @@ func TestBuildDesiredRecordSet_RecordContents(t *testing.T) {
 	if len(drs.Spec.Records) != 3 {
 		t.Fatalf("Records count = %d, want 3 (relay + 2× addr)", len(drs.Spec.Records))
 	}
-	gotContents := []string{
-		drs.Spec.Records[0].TXT.Content,
-		drs.Spec.Records[1].TXT.Content,
-		drs.Spec.Records[2].TXT.Content,
-	}
+	gotContents := txtContents(drs)
 	wantContents := []string{
 		"relay=https://relay.example.com",
-		"addr=192.0.2.1:8080",
-		"addr=[2001:db8::1]:9090",
+		"addr=1.1.1.1:8080",
+		"addr=[2606:4700:4700::1111]:9090",
 	}
 	for i := range gotContents {
 		if gotContents[i] != wantContents[i] {
@@ -323,29 +330,29 @@ func TestSortIrohAddresses(t *testing.T) {
 		{name: "empty", addrs: nil, want: []networkingv1alpha1.PublicKeyConnectorAddress{}},
 		{
 			name:  "single ipv4",
-			addrs: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testIPv4, Port: 8080}},
-			want:  []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testIPv4, Port: 8080}},
+			addrs: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testDocIPv4, Port: 8080}},
+			want:  []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testDocIPv4, Port: 8080}},
 		},
 		{
 			name: "input order is normalized — agent may report in any order",
 			addrs: []networkingv1alpha1.PublicKeyConnectorAddress{
-				{Address: testIPv6, Port: 9090},
-				{Address: testIPv4, Port: 8080},
+				{Address: testDocIPv6, Port: 9090},
+				{Address: testDocIPv4, Port: 8080},
 			},
 			want: []networkingv1alpha1.PublicKeyConnectorAddress{
-				{Address: testIPv4, Port: 8080},
-				{Address: testIPv6, Port: 9090},
+				{Address: testDocIPv4, Port: 8080},
+				{Address: testDocIPv6, Port: 9090},
 			},
 		},
 		{
 			name: "same address different ports — sorted by port",
 			addrs: []networkingv1alpha1.PublicKeyConnectorAddress{
-				{Address: testIPv4, Port: 9090},
-				{Address: testIPv4, Port: 8080},
+				{Address: testDocIPv4, Port: 9090},
+				{Address: testDocIPv4, Port: 8080},
 			},
 			want: []networkingv1alpha1.PublicKeyConnectorAddress{
-				{Address: testIPv4, Port: 8080},
-				{Address: testIPv4, Port: 9090},
+				{Address: testDocIPv4, Port: 8080},
+				{Address: testDocIPv4, Port: 9090},
 			},
 		},
 	}
@@ -369,12 +376,12 @@ func TestSortIrohAddresses(t *testing.T) {
 // other reconciler passes.
 func TestSortIrohAddresses_DoesNotMutateInput(t *testing.T) {
 	original := []networkingv1alpha1.PublicKeyConnectorAddress{
-		{Address: testIPv6, Port: 9090},
-		{Address: testIPv4, Port: 8080},
+		{Address: testDocIPv6, Port: 9090},
+		{Address: testDocIPv4, Port: 8080},
 	}
 	want := []networkingv1alpha1.PublicKeyConnectorAddress{
-		{Address: testIPv6, Port: 9090},
-		{Address: testIPv4, Port: 8080},
+		{Address: testDocIPv6, Port: 9090},
+		{Address: testDocIPv4, Port: 8080},
 	}
 	_ = sortIrohAddresses(original)
 	for i := range want {

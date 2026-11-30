@@ -688,8 +688,8 @@ github.com/zonedb/zonedb v1.0.3544 h1:u5a3xOaI338FclecJ/H6J7fiImVEZ/qZomJnVYIlTe
 github.com/zonedb/zonedb v1.0.3544/go.mod h1:h9mfHV/S6lboOkltULrbNY52cd7JZo6MbxIiqKMWPLg=
 go.datum.net/datumctl v0.23.3 h1:W1XoN04HHtndS5Gzbf5pmHh1/oFriuV7BXsCAkUWSX8=
 go.datum.net/datumctl v0.23.3/go.mod h1:5zMWIefl8FXjydzsxF4yQYgghiEnURFLzwa2zJu06HU=
-go.datum.net/galactic v0.9.4 h1:b1XnBnv2VfZk2AT7FOhCiqHhWGoBlQCX1CYz02KFVHc=
-go.datum.net/galactic v0.9.4/go.mod h1:yQYBpGdJIdNeB54MtD1DdffZNXHYHJsuFD3dUEtcd58=
+go.datum.net/galactic v0.9.5 h1:qQYUHVZwFmLl5f1769BJIqJDxbmwlZVk5FEhbA5XJ7A=
+go.datum.net/galactic v0.9.5/go.mod h1:yQYBpGdJIdNeB54MtD1DdffZNXHYHJsuFD3dUEtcd58=
 go.etcd.io/bbolt v1.5.0 h1:S7GAl7Fxv12yohbwFfIbQCGDWbQbtDGPET4P/bD4lxU=
 go.etcd.io/bbolt v1.5.0/go.mod h1:mkltfYE5aUHQxUct9N9V+Kp7aSjFqjgrhcXIS70Lrdk=
 go.etcd.io/etcd/api/v3 v3.7.3 h1:2tumepXe+wi7Wab64uUO71K7ISQyUWLGC1DJbbc59sY=

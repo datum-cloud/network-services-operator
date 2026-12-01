@@ -285,6 +285,53 @@ describe('EditNetworkServiceDialog', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   }, SELECT_TEST_TIMEOUT);
 
+  it('keeps each port’s appProtocol when saving', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    renderEditDialog(
+      makeService({
+        ports: [
+          { name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' },
+          { name: 'http', port: 8080, protocol: 'TCP' },
+        ],
+      })
+    );
+    await screen.findByRole('dialog');
+    selectWorkload('checkout');
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)[1].value).toEqual([
+      { name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' },
+      { name: 'http', port: 8080, protocol: 'TCP' },
+    ]);
+  }, SELECT_TEST_TIMEOUT);
+
+  it('keeps appProtocol with its own port when another port is removed', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    renderEditDialog(
+      makeService({
+        ports: [
+          { name: 'http', port: 8080, protocol: 'TCP' },
+          { name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' },
+        ],
+      })
+    );
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove port 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)[1].value).toEqual([
+      { name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' },
+    ]);
+  }, SELECT_TEST_TIMEOUT);
+
   it('keeps the dialog open when the server rejects the change', async () => {
     globalThis.fetch = vi
       .fn()

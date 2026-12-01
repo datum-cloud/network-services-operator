@@ -2,7 +2,7 @@ import { useCreateNetworkService, useNetworkInterfaces, useUpdateNetworkService 
 import type { NetworkService } from '../schema';
 import { useFormMetadata } from '@conform-to/react';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { Form, useFormContext } from '@datum-cloud/datum-ui/form';
+import { Form, useField, useFormContext } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
@@ -25,6 +25,7 @@ const portSchema = z.object({
     .min(1, 'Must be between 1 and 65535.')
     .max(65535, 'Must be between 1 and 65535.'),
   protocol: z.enum(PROTOCOLS),
+  appProtocol: z.string().optional(),
 });
 
 const editSchema = z.object({
@@ -73,6 +74,11 @@ function PortsErrors() {
   );
 }
 
+function KeepField({ name }: { name: string }) {
+  useField(name);
+  return null;
+}
+
 function PortsField() {
   return (
     <Form.FieldArray name="ports">
@@ -89,6 +95,7 @@ function PortsField() {
           <div className="flex flex-col gap-2">
             {fields.map((field, index) => (
               <div key={field.key} className="flex items-start gap-2">
+                <KeepField name={`ports.${index}.appProtocol`} />
                 <Form.Field name={`ports.${index}.name`} className="flex-1">
                   <Form.Input placeholder="e.g. http" aria-label={`Port ${index + 1} name`} />
                 </Form.Field>
@@ -261,7 +268,12 @@ export function EditNetworkServiceDialog({
 
   const defaultValues = {
     workloadName,
-    ports: service.ports.map((p) => ({ name: p.name, port: p.port, protocol: p.protocol ?? 'TCP' })),
+    ports: service.ports.map((p) => ({
+      name: p.name,
+      port: p.port,
+      protocol: p.protocol ?? 'TCP',
+      appProtocol: p.appProtocol,
+    })),
   } as Partial<EditServiceValues>;
 
   const failedRef = useRef(false);

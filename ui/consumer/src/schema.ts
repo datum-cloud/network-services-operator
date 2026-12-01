@@ -237,6 +237,7 @@ export const networkServicePortSchema = z.object({
   name: z.string(),
   port: z.number(),
   protocol: z.string().optional(),
+  appProtocol: z.string().optional(),
 });
 
 export type NetworkServicePort = z.infer<typeof networkServicePortSchema>;

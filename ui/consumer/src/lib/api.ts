@@ -515,7 +515,7 @@ export function useDeleteNetwork(
 export interface CreateNetworkServiceInput {
   name: string;
   matchLabels: Record<string, string>;
-  ports: { name: string; port: number; protocol: 'TCP' | 'UDP' }[];
+  ports: { name: string; port: number; protocol: 'TCP' | 'UDP'; appProtocol?: string }[];
 }
 
 async function createNetworkService(
@@ -579,7 +579,12 @@ async function updateNetworkService(projectId: string, input: UpdateNetworkServi
       {
         op: 'replace',
         path: '/spec/ports',
-        value: input.ports.map((p) => ({ name: p.name, port: p.port, protocol: p.protocol })),
+        value: input.ports.map((p) => ({
+          name: p.name,
+          port: p.port,
+          protocol: p.protocol,
+          ...(p.appProtocol ? { appProtocol: p.appProtocol } : {}),
+        })),
       },
     ]),
   });

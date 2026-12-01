@@ -252,6 +252,7 @@ interface RawNetworkServicePort {
   name?: string;
   port?: number;
   protocol?: string;
+  appProtocol?: string;
 }
 
 interface RawNetworkServiceLocationStatus {
@@ -328,6 +329,7 @@ export function toNetworkService(raw: RawNetworkService): NetworkService {
       name: p.name ?? '',
       port: p.port ?? 0,
       protocol: p.protocol,
+      appProtocol: p.appProtocol,
     })),
     summary: {
       locations: raw.status?.summary?.locations ?? 0,

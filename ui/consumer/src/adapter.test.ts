@@ -413,6 +413,19 @@ const baseRawNetworkService: RawNetworkService = {
 };
 
 describe('toNetworkService', () => {
+  it('keeps a port’s appProtocol', () => {
+    const service = toNetworkService({
+      ...baseRawNetworkService,
+      spec: {
+        ...baseRawNetworkService.spec,
+        ports: [{ name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' }],
+      },
+    });
+    expect(service.ports).toEqual([
+      { name: 'grpc', port: 9090, protocol: 'TCP', appProtocol: 'kubernetes.io/h2c' },
+    ]);
+  });
+
   it('maps a fully-populated raw NetworkService', () => {
     const service = toNetworkService(baseRawNetworkService);
 

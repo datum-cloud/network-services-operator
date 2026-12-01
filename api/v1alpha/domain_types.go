@@ -102,6 +102,11 @@ const (
 	// was encountered during verification.
 	DomainReasonVerificationInternalError = "InternalError"
 
+	// DomainReasonAddressNotPublic indicates that the HTTP token URL, or a
+	// redirect it returned, led to a non-public address, which verification
+	// refuses to connect to.
+	DomainReasonAddressNotPublic = "AddressNotPublic"
+
 	// DomainReasonVerified indicates domain ownership has been successfully
 	// verified
 	DomainReasonVerified = "Verified"

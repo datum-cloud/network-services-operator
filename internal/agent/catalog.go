@@ -721,6 +721,17 @@ var domainCatalog = []ReasonInfo{
 		Skill: SkillDomainVerification,
 	},
 	{
+		Reason:        networkingv1alpha.DomainReasonAddressNotPublic,
+		ConditionType: networkingv1alpha.DomainConditionVerified,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeOneHostname,
+		Explanation: "Datum did not fetch the HTTP token, because the token URL, or a redirect it " +
+			"returned, leads to a private or other non-public address.",
+		Remediation: "Serve the token from a public address, and keep any redirect from it on public " +
+			"addresses. If the site is reachable only privately, verify with the DNS record instead.",
+		Skill: SkillDomainVerification,
+	},
+	{
 		Reason:        networkingv1alpha.DomainReasonVerificationUnexpectedResponse,
 		ConditionType: networkingv1alpha.DomainConditionVerified,
 		Actionability: ActionabilityUser,

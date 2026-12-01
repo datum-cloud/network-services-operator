@@ -3,15 +3,21 @@
 package controller
 
 import (
+	"context"
+	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	dnsv1alpha1 "go.miloapis.com/dns/api/v1alpha1"
 
 	networkingv1alpha1 "go.datum.net/network-services-operator/api/v1alpha1"
 	"go.datum.net/network-services-operator/internal/config"
+	"go.datum.net/network-services-operator/internal/connectorbinding"
 )
 
 // Real iroh public key from iroh-base/src/key.rs SecretKey.public, chosen
@@ -109,6 +115,14 @@ func TestBuildDesiredRecordSet_StatusGating(t *testing.T) {
 				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testPublicIPv4, Port: 8080}},
 			},
 			want: true,
+		},
+		{
+			name: "id with private addresses only — does not publish",
+			pk: &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
+				Id:        testEndpointHex,
+				Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: "192.168.1.10", Port: 8080}},
+			},
+			want: false,
 		},
 		{
 			name: "id with both — publishes",
@@ -249,6 +263,188 @@ func TestBuildDesiredRecordSet_RelayOnlyOmitsAddrEntry(t *testing.T) {
 	if drs.Spec.Records[0].TXT.Content != "relay=https://relay.example.com" {
 		t.Errorf("Content = %q", drs.Spec.Records[0].TXT.Content)
 	}
+}
+
+func TestBuildDesiredRecordSet_PublishesOnlyPublicAddresses(t *testing.T) {
+	tests := []struct {
+		name      string
+		relay     string
+		addresses []networkingv1alpha1.PublicKeyConnectorAddress
+		want      []string
+	}{
+		{
+			name: "a private address beside a public one",
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "192.168.1.10", Port: 7000},
+				{Address: testPublicIPv4, Port: 7000},
+			},
+			want: []string{"addr=1.1.1.1:7000"},
+		},
+		{
+			name:  "only private addresses, with a relay",
+			relay: testRelayURL,
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "10.0.0.5", Port: 7000},
+				{Address: "100.64.0.1", Port: 7000},
+				{Address: "fd12:3456::1", Port: 7000},
+				{Address: "fe80::1", Port: 7000},
+			},
+			want: []string{"relay=https://relay.example.com"},
+		},
+		{
+			name: "NAT64 addresses are judged as the gateway judges a backend",
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "64:ff9b::a00:5", Port: 7000},
+				{Address: "64:ff9b:1:2::1", Port: 7000},
+				{Address: "64:ff9b::101:101", Port: 7000},
+			},
+			want: []string{"addr=[64:ff9b::101:101]:7000"},
+		},
+		{
+			name: "a value that is not an IP address",
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "not-an-ip", Port: 7000},
+				{Address: testPublicIPv6, Port: 7000},
+			},
+			want: []string{"addr=[2606:4700:4700::1111]:7000"},
+		},
+	}
+
+	r := newReconciler()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := newConnector(&networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
+				Id:        testEndpointHex,
+				HomeRelay: tt.relay,
+				Addresses: tt.addresses,
+			})
+
+			drs, ok, err := r.buildDesiredRecordSet(testClusterName, conn)
+			if err != nil || !ok {
+				t.Fatalf("buildDesiredRecordSet failed: ok=%v err=%v", ok, err)
+			}
+			if got := txtContents(drs); !slices.Equal(got, tt.want) {
+				t.Errorf("TXT contents = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func (f *irohBindingFixture) report(t *testing.T, relay string, addresses ...networkingv1alpha1.PublicKeyConnectorAddress) {
+	t.Helper()
+	var c networkingv1alpha1.Connector
+	require.NoError(t, f.upstream.Get(context.Background(), client.ObjectKeyFromObject(f.connector), &c))
+	c.Status.ConnectionDetails.PublicKey.HomeRelay = relay
+	c.Status.ConnectionDetails.PublicKey.Addresses = addresses
+	require.NoError(t, f.upstream.Status().Update(context.Background(), &c))
+}
+
+func TestIrohDNSReconcile_PublishesOnlyPublicAddresses(t *testing.T) {
+	ours := map[string]string{irohDNSClaimedByUIDLabel: testConnectorUID}
+	tests := []struct {
+		name        string
+		held        map[string]string
+		relay       string
+		addresses   []networkingv1alpha1.PublicKeyConnectorAddress
+		wantRecord  []string
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name:  "a relay and a public address keep the record, without the private address",
+			held:  ours,
+			relay: testRelayURL,
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "192.168.1.10", Port: 7000},
+				{Address: testPublicIPv4, Port: 7000},
+			},
+			wantRecord:  []string{"relay=https://relay.example.com", "addr=1.1.1.1:7000"},
+			wantReason:  connectorReasonIrohOwner,
+			wantMessage: "Owns iroh DNS record.",
+		},
+		{
+			name:        "a relay and only private addresses keep the record with the relay alone",
+			held:        ours,
+			relay:       testRelayURL,
+			addresses:   []networkingv1alpha1.PublicKeyConnectorAddress{{Address: "10.0.0.5", Port: 7000}},
+			wantRecord:  []string{"relay=https://relay.example.com"},
+			wantReason:  connectorReasonIrohOwner,
+			wantMessage: "Owns iroh DNS record.",
+		},
+		{
+			name: "only the public address reaches the record",
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "192.168.1.10", Port: 7000},
+				{Address: "100.64.0.1", Port: 7000},
+				{Address: "169.254.1.1", Port: 7000},
+				{Address: "fe80::1", Port: 7000},
+				{Address: "127.0.0.1", Port: 7000},
+				{Address: testPublicIPv4, Port: 7000},
+			},
+			wantRecord:  []string{"addr=1.1.1.1:7000"},
+			wantReason:  connectorReasonIrohOwner,
+			wantMessage: "Owns iroh DNS record.",
+		},
+		{
+			name: "no relay and only private addresses release the record it holds",
+			held: ours,
+			addresses: []networkingv1alpha1.PublicKeyConnectorAddress{
+				{Address: "192.168.1.10", Port: 7000},
+				{Address: "fe80::1", Port: 7000},
+			},
+			wantReason:  connectorReasonIrohNoPublicAddress,
+			wantMessage: irohNoPublicAddressMessage,
+		},
+		{
+			name:        "no relay and only private addresses leave a record another connector holds",
+			held:        map[string]string{irohDNSClaimedByUIDLabel: holderUID},
+			addresses:   []networkingv1alpha1.PublicKeyConnectorAddress{{Address: "192.168.1.10", Port: 7000}},
+			wantRecord:  []string{"relay=https://held.example.com"},
+			wantReason:  connectorReasonIrohNoPublicAddress,
+			wantMessage: irohNoPublicAddressMessage,
+		},
+		{
+			name:        "no relay and no address stay pending",
+			held:        ours,
+			wantReason:  connectorReasonIrohPending,
+			wantMessage: irohPendingMessage,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIrohBindingFixture(t, connectorbinding.Observe, "", tt.held)
+			f.report(t, tt.relay, tt.addresses...)
+			f.reconcile(t)
+
+			drs, exists := f.record(t)
+			if tt.wantRecord == nil {
+				assert.False(t, exists, "the record must be released")
+			} else {
+				require.True(t, exists)
+				assert.Equal(t, tt.wantRecord, txtContents(drs))
+			}
+			cond := f.published(t)
+			assert.Equal(t, tt.wantReason, cond.Reason)
+			assert.Equal(t, tt.wantMessage, cond.Message)
+		})
+	}
+}
+
+func TestIrohDNSReconcile_ReleasedRecordReturnsWithARelay(t *testing.T) {
+	f := newIrohBindingFixture(t, connectorbinding.Observe, "", map[string]string{irohDNSClaimedByUIDLabel: testConnectorUID})
+	private := networkingv1alpha1.PublicKeyConnectorAddress{Address: "192.168.1.10", Port: 7000}
+
+	f.report(t, "", private)
+	f.reconcile(t)
+	_, exists := f.record(t)
+	require.False(t, exists, "the record must be released")
+
+	f.report(t, testRelayURL, private)
+	f.reconcile(t)
+	drs, exists := f.record(t)
+	require.True(t, exists, "the record must return with the relay")
+	assert.Equal(t, []string{"relay=https://relay.example.com"}, txtContents(drs))
+	assert.Equal(t, connectorReasonIrohOwner, f.published(t).Reason)
 }
 
 func TestBuildDesiredRecordSet_EmptySuffixPutsRecordsUnderZoneRoot(t *testing.T) {

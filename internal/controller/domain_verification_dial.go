@@ -60,7 +60,7 @@ func newVerificationHTTPClient(control func(network, address string, c syscall.R
 			DisableKeepAlives:   true,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= verificationMaxRedirects {
+			if len(via) > verificationMaxRedirects {
 				return fmt.Errorf("stopped after %d redirects", verificationMaxRedirects)
 			}
 			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {

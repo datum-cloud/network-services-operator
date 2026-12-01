@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -109,4 +110,38 @@ func TestVerificationClientStopsRedirectLoops(t *testing.T) {
 	_, _, err := verificationGet(context.Background(), c, srv.URL)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirects")
+}
+
+func TestVerificationClientRedirectLimit(t *testing.T) {
+	tests := []struct {
+		hops    int
+		wantErr bool
+	}{
+		{hops: verificationMaxRedirects, wantErr: false},
+		{hops: verificationMaxRedirects + 1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(strconv.Itoa(tt.hops), func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+				if n < tt.hops {
+					http.Redirect(w, r, fmt.Sprintf("%s/?n=%d", srv.URL, n+1), http.StatusFound)
+					return
+				}
+				_, _ = w.Write([]byte("token"))
+			}))
+			defer srv.Close()
+
+			c := newVerificationHTTPClient(func(string, string, syscall.RawConn) error { return nil })
+			body, _, err := verificationGet(context.Background(), c, srv.URL+"/?n=0")
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "redirects")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "token", string(body))
+		})
+	}
 }

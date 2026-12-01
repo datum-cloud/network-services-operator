@@ -32,6 +32,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
+	mccontext "sigs.k8s.io/multicluster-runtime/pkg/context"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -41,6 +42,7 @@ import (
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	networkingv1alpha1 "go.datum.net/network-services-operator/api/v1alpha1"
 	"go.datum.net/network-services-operator/internal/config"
+	"go.datum.net/network-services-operator/internal/connectorbinding"
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 	"go.datum.net/network-services-operator/internal/util/finalizer"
 	"go.datum.net/network-services-operator/internal/util/status"
@@ -119,6 +121,8 @@ type replicationResourceConfig struct {
 	// annotations only once they match the access DNS accepted for the
 	// object's network. Otherwise the downstream copy keeps the ones it has.
 	verifyInternalDNSIntent bool
+
+	stampConnectorKeyBinding bool
 }
 
 type replicationResource struct {
@@ -197,6 +201,7 @@ func initReplicationResourceConfigs() map[string]replicationResourceConfig {
 	configs[gvkKey(connectorGVK)] = replicationResourceConfig{
 		mirrorStatusToAnnotation: true,
 		skipUpstreamStatusSync:   true,
+		stampConnectorKeyBinding: true,
 	}
 
 	// A network's presence in a location, and the range that location is
@@ -250,6 +255,9 @@ func initReplicationResourceConfigs() map[string]replicationResourceConfig {
 type GatewayResourceReplicatorReconciler struct {
 	mgr    mcmanager.Manager
 	Config config.NetworkServicesOperator
+	// IPAM reads the DNS service address a network holds, when DNS addresses
+	// are claimed from IPAM.
+	IPAM IPAMClientFactory
 
 	DownstreamCluster cluster.Cluster
 
@@ -265,6 +273,7 @@ func (r *GatewayResourceReplicatorReconciler) Reconcile(ctx context.Context, req
 		jsonKeyName, req.Name,
 	)
 	ctx = log.IntoContext(ctx, logger)
+	ctx = mccontext.WithCluster(ctx, req.ClusterName)
 
 	resourceCfg, ok := r.resources[gvkKey(req.GVK)]
 	if !ok {
@@ -299,6 +308,9 @@ func (r *GatewayResourceReplicatorReconciler) Reconcile(ctx context.Context, req
 	upstreamObj.SetGroupVersionKind(req.GVK)
 	if err := upstreamClient.Get(ctx, req.NamespacedName, upstreamObj); err != nil {
 		if apierrors.IsNotFound(err) {
+			if resourceCfg.replicationResourceConfig.stampConnectorKeyBinding {
+				connectorKeyBindings.forget(req.ClusterName, req.NamespacedName)
+			}
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -310,6 +322,9 @@ func (r *GatewayResourceReplicatorReconciler) Reconcile(ctx context.Context, req
 	downstreamStrategy := downstreamclient.NewMappedNamespaceResourceStrategy(string(req.ClusterName), upstreamClient, r.DownstreamCluster.GetClient())
 
 	if !upstreamObj.GetDeletionTimestamp().IsZero() {
+		if resourceCfg.replicationResourceConfig.stampConnectorKeyBinding {
+			connectorKeyBindings.forget(req.ClusterName, req.NamespacedName)
+		}
 		return r.finalizeResource(ctx, resourceCfg, upstreamCluster, upstreamObj, downstreamStrategy)
 	}
 
@@ -401,6 +416,10 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 	}
 
 	decision, upstreamErr, verifyErr := r.annotationsVerified(ctx, resource, upstreamClient, upstreamObj)
+	var keyBinding connectorbinding.Verdict
+	if resource.replicationResourceConfig.stampConnectorKeyBinding {
+		keyBinding = upstreamConnectorKeyBinding(upstreamObj)
+	}
 	var result ctrl.Result
 
 	downstreamObj := &unstructured.Unstructured{}
@@ -480,6 +499,10 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 			}
 		}
 
+		if resource.replicationResourceConfig.stampConnectorKeyBinding {
+			setConnectorKeyBindingAnnotation(downstreamObj, keyBinding)
+		}
+
 		return nil
 	})
 	if err != nil {
@@ -491,6 +514,12 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 		}
 		syncOutcome = syncOutcomeError
 		return ctrl.Result{}, fmt.Errorf("failed to ensure downstream resource %s/%s: %w", downstreamObj.GetNamespace(), downstreamObj.GetName(), err)
+	}
+
+	if resource.replicationResourceConfig.stampConnectorKeyBinding {
+		if clusterName, ok := mccontext.ClusterFrom(ctx); ok {
+			recordConnectorKeyBinding(ctx, clusterName, upstreamObj, keyBinding)
+		}
 	}
 
 	if operation != controllerutil.OperationResultNone {
@@ -597,7 +626,11 @@ func (r *GatewayResourceReplicatorReconciler) verifyInternalDNSAnnotations(
 	candidate := upstreamObj.DeepCopy()
 	candidate.SetAnnotations(annotations)
 	networkName, _, _ := unstructured.NestedString(upstreamObj.Object, "spec", "network", "name")
-	return verifyInternalDNSIntent(ctx, upstreamClient, candidate, networkName, r.Config.InternalDNS.ServicePrefix)
+	destinationFor := derivedInternalDNSDestination(r.Config.InternalDNS.ServicePrefix)
+	if r.IPAM != nil && r.Config.InternalDNS.IPAM.ServiceClass != "" {
+		destinationFor = claimedInternalDNSDestination(upstreamClient, r.IPAM, r.Config.InternalDNS.ServicePrefix)
+	}
+	return verifyInternalDNSIntent(ctx, upstreamClient, candidate, networkName, destinationFor)
 }
 
 func removeAnnotations(obj *unstructured.Unstructured, names []string) {
@@ -1070,6 +1103,10 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 	}
 
 	r.resources = resources
+
+	if err := mgr.Add(connectorKeyBindings); err != nil {
+		return fmt.Errorf("failed to add connector key binding tracker: %w", err)
+	}
 
 	return builder.Named(gatewayResourceReplicatorControllerName).Complete(r)
 }

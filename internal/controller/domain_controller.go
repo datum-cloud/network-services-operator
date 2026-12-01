@@ -555,7 +555,13 @@ func (r *DomainReconciler) attemptHTTPVerification(
 
 	logger.Info("looking for HTTP token", "url", domainStatus.Verification.HTTPToken.URL)
 	responseBody, httpResponse, err := r.httpGet(ctx, domainStatus.Verification.HTTPToken.URL)
-	if err != nil {
+	if npe, ok := asNonPublicAddress(err); ok {
+		logger.Info("refused non-public HTTP token endpoint", "address", npe.addr.String(), "range", npe.r.Prefix.String())
+		verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonAddressNotPublic
+		verifiedHTTPCondition.Message = "The HTTP token URL, or a redirect it returned, leads to a non-public address, " +
+			"and verification connects only to public addresses. " +
+			"Serve the token from a public address, or verify with the TXT record."
+	} else if err != nil {
 		if strings.Contains(err.Error(), "no such host") || strings.Contains(err.Error(), "connection refused") {
 			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonPendingVerification
 			verifiedHTTPCondition.Message = "unable to establish connection with HTTP token endpoint"
@@ -581,7 +587,7 @@ func (r *DomainReconciler) attemptHTTPVerification(
 			verifiedHTTPCondition.Message = "HTTP token verification successful"
 		} else {
 			verifiedHTTPCondition.Reason = networkingv1alpha.DomainReasonVerificationRecordContentMismatch
-			verifiedHTTPCondition.Message = fmt.Sprintf("HTTP token content mismatch. Expected %q, got %q", expectedContent, actualContent)
+			verifiedHTTPCondition.Message = fmt.Sprintf("HTTP token content mismatch. Expected %q", expectedContent)
 		}
 		logger.Info(verifiedHTTPCondition.Message)
 	} else {
@@ -590,38 +596,12 @@ func (r *DomainReconciler) attemptHTTPVerification(
 	}
 }
 
-// defaultHTTPGet is the default HTTP GET implementation for verification
 func defaultHTTPGet(ctx context.Context, url string) ([]byte, *http.Response, error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+	return verificationGet(ctx, verificationHTTPClient, url)
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating request: %w", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("executing request: %w", err)
-	}
-	defer func() {
-		// Avoid linter violation and exception
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp, nil
-	}
-
-	// Limit response body to 1KB to prevent malicious responses
-	limitedReader := io.LimitReader(resp.Body, 1024)
-	body, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return nil, resp, fmt.Errorf("reading response body: %w", err)
-	}
-
-	return body, resp, nil
+func readVerificationBody(resp *http.Response) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(resp.Body, 1024))
 }
 
 // reconcileRegistration keeps Status.Registration fresh and schedules independent timers.

@@ -72,7 +72,7 @@ datumctl alb create --display-name "Customer API" --endpoint https://origin.exam
 datumctl alb create my-app --network-service storefront --port http
 datumctl alb create my-app --endpoint https://origin.example.com --hostname app.example.com
 datumctl alb create my-app --endpoint https://origin.example.com --no-wait
-datumctl alb create my-app --endpoint https://203.0.113.10 --tls-hostname origin.example.com
+datumctl alb create my-app --endpoint https://8.8.8.8 --tls-hostname origin.example.com
 ```
 
 Origins given at create time form the default `/` route. `--endpoint` is a URL and may repeat. `--network-service` names an existing NetworkService in the project and must be paired with the `--port` **name** that service declares (`http`, not `8080`). The plugin never creates, edits, or deletes a NetworkService; if the one you name does not exist, create fails with not-found.
@@ -244,6 +244,16 @@ Three things worth knowing:
 - **Every `--user` in one command gets the same password.** The password is read once from stdin. Distinct passwords per user are not possible here.
 - **`set` replaces the whole user list**, it does not merge. Pass every user you want to keep.
 - `unset` removes the policy and the secret together.
+
+`auth list` and `describe` show every basic auth policy on the load balancer, not only the one `auth set` writes. That includes a policy you attach to one rule yourself. Each line names the rules it guards (`all` for the whole load balancer), its usernames, and whether the edge accepted it:
+
+```text
+USERNAME   RULES   POLICY     STATUS
+admin      all     my-app     accepted
+alice      api     api-auth   pending
+```
+
+The status is `accepted`, `pending` until the edge reports, or `not accepted` with the reason. `auth set` and `unset` change only the policy named after the load balancer.
 
 ## Previewing a change
 

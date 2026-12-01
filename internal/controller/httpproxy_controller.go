@@ -63,6 +63,8 @@ type HTTPProxyReconciler struct {
 	DownstreamCluster cluster.Cluster
 
 	routing *routingObserver
+
+	backendAddresses *backendAddressObserver
 }
 
 type desiredHTTPProxyResources struct {
@@ -149,6 +151,7 @@ const (
 )
 
 const retryAfterInvalid = 5 * time.Minute
+const connectorPlaceholderHost = "connector.local"
 const connectorOfflineFilterPrefix = "connector-offline"
 
 // BackendCertHostnameAnnotation is set on the upstream EndpointSlice by the
@@ -408,11 +411,19 @@ func (r *HTTPProxyReconciler) Reconcile(ctx context.Context, req mcreconcile.Req
 		}
 	}
 
+	applyRouteRefNotPermitted(httpRoute, programmedCondition)
+	recheckBackendAddresses := r.applyBackendAddressNotPublic(ctx, &httpProxy, programmedCondition)
+	if err := r.applyBackendSettingsNotApplied(ctx, cl.GetClient(), string(req.ClusterName), httpRoute, gateway.Name, programmedCondition); err != nil {
+		return ctrl.Result{}, err
+	}
 	applyPartialProgramming(ctx, desiredResources.partialProgramming, programmedCondition)
 	dnsRecordsCondition = dnsRecordsProgrammedFromGateway(gateway, httpProxy.Generation)
 
 	if recheck := r.reconcileHTTPProxyHostnameStatus(ctx, cl.GetClient(), gateway, httpProxyCopy, string(req.ClusterName)); recheck {
 		return ctrl.Result{RequeueAfter: routingRecheckInterval}, nil
+	}
+	if recheckBackendAddresses {
+		return ctrl.Result{RequeueAfter: backendAddressRecheckInterval}, nil
 	}
 
 	return ctrl.Result{}, nil
@@ -722,6 +733,9 @@ func (r *HTTPProxyReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if r.routing == nil {
 		r.routing = newRoutingObserver()
 	}
+	if r.backendAddresses == nil {
+		r.backendAddresses = newBackendAddressObserver()
+	}
 	if err := mgr.Add(httpProxyFleet); err != nil {
 		return fmt.Errorf("failed to add httpproxy metrics collector: %w", err)
 	}
@@ -796,6 +810,14 @@ func (r *HTTPProxyReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		)
 		downstreamCertificateClusterSource, _, _ := downstreamCertificateSource.ForCluster("", r.DownstreamCluster)
 		builder = builder.WatchesRawSource(downstreamCertificateClusterSource)
+
+		downstreamBackendTrafficPolicySource := mcsource.TypedKind(
+			&envoygatewayv1alpha1.BackendTrafficPolicy{},
+			downstreamclient.OwnedRequestsOnlyFunc(ownership, "httpproxy", r.enqueueHTTPProxyForDownstreamBackendTrafficPolicy()),
+			downstreamclient.OwnedByReplica[*envoygatewayv1alpha1.BackendTrafficPolicy](ownership, r.DownstreamCluster.GetClient(), "httpproxy"),
+		)
+		downstreamBackendTrafficPolicyClusterSource, _, _ := downstreamBackendTrafficPolicySource.ForCluster("", r.DownstreamCluster)
+		builder = builder.WatchesRawSource(downstreamBackendTrafficPolicyClusterSource)
 	}
 
 	if r.Config.Gateway.CertificateService.Enabled {
@@ -1248,7 +1270,7 @@ func (r *HTTPProxyReconciler) collectDesiredResources(
 			isIPAddress := false
 			if backend.Connector != nil {
 				// Connector backends don't rely on EndpointSlice addresses; use a safe placeholder.
-				endpointHost = "connector.local"
+				endpointHost = connectorPlaceholderHost
 				addressType = discoveryv1.AddressTypeFQDN
 			} else if ip := net.ParseIP(host); ip != nil {
 				isIPAddress = true

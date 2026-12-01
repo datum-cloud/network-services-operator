@@ -148,6 +148,8 @@ datumctl alb logs my-app --since 1h --code 502
 
 Passwords are never printed and must come from stdin — never put one in a command line or a manifest. Every `--user` in one command gets the same password, and `auth set` replaces the whole user list rather than merging, so pass every user you want to keep.
 
+`auth list` and `describe` also report basic auth attached to one rule through a manifest (a `SecurityPolicy` whose target is the load balancer's route with a `sectionName`). Each policy shows the rules it guards, its usernames, and `accepted`, `pending` or `not accepted: <reason>`. `auth set` and `unset` touch only the policy named after the load balancer.
+
 `tpp` is an alias for `waf`. `--paranoia` sets the blocking and detection levels together and takes 1 to 4, but the portal offers only 1 and 2.
 
 ## What you cannot get here
@@ -294,7 +296,7 @@ Failures print a named exit code — `exit status 6 # ALB_INVALID`. The names ar
 - Prefer `datumctl alb` over raw manifests
 - The portal manages one route: the pool of origins on `/`, with weights, the algorithm and health checks. Those are the same fields `datumctl alb` writes, so either can change them. Once a load balancer has a second route, a path match or a per-origin filter, the portal locks its origins, weights, algorithm, health checks, TLS, redirect and Host override and points to `datumctl`; hostnames, protection and auth stay editable there. Tell the user to expect that lock after you add a route
 - Traffic protection takes paranoia 1 to 4 here; the portal offers only 1 and 2
-- Attach a `BackendTrafficPolicy` to the load balancer's Gateway, never its HTTPRoute. A route-level policy collides with the one Datum attaches for health checks and load balancing
+- Attach a `BackendTrafficPolicy` to the load balancer's Gateway, never its HTTPRoute. A route-level policy collides with the one Datum attaches for health checks and load balancing, so a new one is refused. One attached before that check reports `Programmed` `False` with reason `BackendSettingsNotApplied`: move it to the Gateway
 - Responses end after 1 hour by default. Lower it per rule with `timeouts.request` in the manifest; it cannot go above 1 hour or be switched off
 - Run `datumctl diff -f` before `apply`, and validate with `--dry-run=server`
 - `delete` has no confirmation prompt — verify the name first. Deleting a load balancer also removes its traffic protection policy and basic auth

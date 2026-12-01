@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/network-services-operator/internal/connectorbinding"
 	extcache "go.datum.net/network-services-operator/internal/extensionserver/cache"
 	extmetrics "go.datum.net/network-services-operator/internal/extensionserver/metrics"
 	"go.datum.net/network-services-operator/internal/extensionserver/mutate"
@@ -43,6 +44,10 @@ type ServerConfig struct {
 	// off in production and enabled only in the test environment. When off, the
 	// build does no extra work and the endpoint is not served.
 	EnableProgrammedSet bool
+
+	UpstreamAddressGuard bool
+
+	ConnectorKeyBinding connectorbinding.Mode
 }
 
 // Server implements pb.EnvoyGatewayExtensionServer for the NSO production
@@ -153,7 +158,7 @@ func (s *Server) PostTranslateModify(
 	// protobuf template construction is attributable independently.
 	ibStart := time.Now()
 	ctx, ibspan := tr.Start(ctx, "index_build")
-	idx, err := extcache.BuildPolicyIndexFromClient(ctx, s.client, s.cfg.CorazaRouteBaseDirectives)
+	idx, err := extcache.BuildPolicyIndexFromClient(ctx, s.client, s.cfg.CorazaRouteBaseDirectives, extcache.WithConnectorKeyBinding(s.cfg.ConnectorKeyBinding))
 	ibspan.End()
 	extmetrics.PhaseDuration.WithLabelValues("index_build").Observe(time.Since(ibStart).Seconds())
 	if err != nil {
@@ -297,13 +302,18 @@ func (s *Server) PostTranslateModify(
 	misdirectedSpan.SetAttributes(attribute.Int("route_configs.misdirected_guarded", misdirectedCount))
 	misdirectedSpan.End()
 
+	_, absoluteSpan := tr.Start(mctx, "upstream.absolute_names")
+	absoluteCount := mutate.ResolveUpstreamNamesAbsolute(clusters, idx)
+	absoluteSpan.SetAttributes(attribute.Int("clusters.absolute_names", absoluteCount))
+	absoluteSpan.End()
+
 	// --- VPC pod family (#856) ---
 	// Binds a vpcPod backend's cluster to its tenant's VRF device
 	// (SO_BINDTODEVICE) so the shared multi-tenant Envoy fleet resolves the
 	// right tenant's address space for that backend. Independent of the TPP
 	// and Connector families above — a cluster is at most one of the three.
 	_, vpcPodSpan := tr.Start(mctx, "vpcpod.clusters")
-	vpcPodCount, err := mutate.ApplyVPCPodSocketBind(clusters, idx)
+	vpcPodCount, vpcRefused, err := mutate.ApplyVPCPodSocketBind(clusters, idx)
 	vpcPodSpan.SetAttributes(attribute.Int("clusters.vpcpod_bound", vpcPodCount))
 	vpcPodSpan.End()
 	if err != nil {
@@ -316,6 +326,31 @@ func (s *Server) PostTranslateModify(
 		return nil, err
 	}
 	extmetrics.VPCPodSocketBindTotal.Add(float64(vpcPodCount))
+	for _, refusal := range vpcRefused {
+		extmetrics.VPCBindingRefusedTotal.WithLabelValues(refusal.Reason).Inc()
+		if refusal.Reason == extcache.VPCBindingRefusalUnresolved {
+			s.log.Info("left VPC backend cluster unbound", "cluster", refusal.Cluster, "reason", refusal.Reason)
+			continue
+		}
+		s.log.Warn("left VPC backend cluster unbound", "cluster", refusal.Cluster, "reason", refusal.Reason)
+	}
+
+	var guardedCount, signInGuardedCount int
+	if s.cfg.UpstreamAddressGuard {
+		guardedCount, err = mutate.ApplyUpstreamAddressGuard(clusters, idx)
+		if err == nil {
+			listeners, clusters, signInGuardedCount, err = mutate.ApplySignInUpstreamGuard(listeners, routes, clusters, idx)
+		}
+		if err != nil {
+			s.log.Error("apply upstream address guard", "err", err)
+			mspan.RecordError(err)
+			mspan.End()
+			extmetrics.PhaseDuration.WithLabelValues("mutate").Observe(time.Since(mutStart).Seconds())
+			hspan.RecordError(err)
+			outcome = outcomeError
+			return nil, err
+		}
+	}
 
 	mspan.End()
 
@@ -400,6 +435,9 @@ func (s *Server) PostTranslateModify(
 		"vhosts_connector_applied", vhCount,
 		"connector_offline_routes", offlineRtCount,
 		"clusters_vpcpod_bound", vpcPodCount,
+		"clusters_absolute_names", absoluteCount,
+		"clusters_upstream_guarded", guardedCount,
+		"clusters_signin_guarded", signInGuardedCount,
 	)
 
 	// Envoy Gateway gave up on this call (a deadline or a cancel), so it will

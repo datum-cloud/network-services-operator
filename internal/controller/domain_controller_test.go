@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	"go.datum.net/network-services-operator/internal/config"
 	"go.datum.net/network-services-operator/internal/registrydata"
+	"go.datum.net/network-services-operator/internal/util/addressrange"
 )
 
 type fakeRegistryClient struct {
@@ -543,6 +545,38 @@ func TestDomainVerification(t *testing.T) {
 				condition := apimeta.FindStatusCondition(domain.Status.Conditions, networkingv1alpha.DomainConditionVerifiedHTTP)
 				if assert.NotNil(t, condition, "VerifiedHTTP condition not found") {
 					assert.Equal(t, networkingv1alpha.DomainReasonVerificationRecordContentMismatch, condition.Reason)
+					assert.NotContains(t, condition.Message, "not-expected")
+				}
+			},
+		},
+		{
+			name: "http token endpoint on a non-public address",
+			lookupTXT: func(ctx context.Context, name string) ([]string, error) {
+				return []string{}, &net.DNSError{IsNotFound: true}
+			},
+			httpGet: func(ctx context.Context, url string) ([]byte, *http.Response, error) {
+				return nil, nil, fmt.Errorf("executing request: %w", &nonPublicAddressError{
+					addr: netip.MustParseAddr("169.254.169.254"),
+					r:    addressrange.Range{Prefix: netip.MustParsePrefix("169.254.0.0/16"), Name: "link-local"},
+				})
+			},
+			domain: newDomain(upstreamNamespace.Name, "http-verify-internal", func(domain *networkingv1alpha.Domain) {
+				domain.Status.Verification = &networkingv1alpha.DomainVerificationStatus{
+					HTTPToken: networkingv1alpha.HTTPVerificationToken{
+						URL:  "test",
+						Body: "test",
+					},
+				}
+			}),
+			assert: func(t *testing.T, domain *networkingv1alpha.Domain, result ctrl.Result) {
+				assert.False(t, apimeta.IsStatusConditionTrue(domain.Status.Conditions, networkingv1alpha.DomainConditionVerified))
+				condition := apimeta.FindStatusCondition(domain.Status.Conditions, networkingv1alpha.DomainConditionVerifiedHTTP)
+				if assert.NotNil(t, condition, "VerifiedHTTP condition not found") {
+					assert.Equal(t, metav1.ConditionFalse, condition.Status)
+					assert.Equal(t, networkingv1alpha.DomainReasonAddressNotPublic, condition.Reason)
+					assert.Contains(t, condition.Message, "non-public address")
+					assert.NotContains(t, condition.Message, "169.254")
+					assert.NotContains(t, condition.Message, "link-local")
 				}
 			},
 		},

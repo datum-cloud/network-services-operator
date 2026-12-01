@@ -27,6 +27,7 @@ do not reformat them, and do not add quotes.
 | `RecordNotFound` | Datum looked and found nothing | Check the exact name, and that it is publicly visible |
 | `VerificationRecordContentMismatch` | The record is there, the value is wrong | Replace the value exactly. Remove any older record from a previous attempt |
 | `UnexpectedResponse` | Something answered, but not as expected | Check the domain resolves at all and nothing is answering in front of it |
+| `AddressNotPublic` | The HTTP token URL, or a redirect from it, leads to a non-public address | Serve the token from a public address, or prove ownership with the DNS record |
 | `InternalError` | Datum's own fault | Say so, say to raise it, and do not suggest changes to their DNS |
 | `InvalidApex` | Not a registrable domain | They gave a public suffix like `com` or `co.uk`. Use the domain they registered |
 

@@ -146,6 +146,16 @@ type ReasonInfo struct {
 // its own explanation, its own actionability and its own test.
 const ReasonCannotProgram = "CannotProgram"
 
+const (
+	ReasonRecordNotPublished = "RecordNotPublished"
+	ReasonRecordNotInEffect  = "RecordNotInEffect"
+)
+
+var recordReasons = map[string]bool{
+	ReasonRecordNotPublished: true,
+	ReasonRecordNotInEffect:  true,
+}
+
 // cannotProgramPrefix is what the controller puts in front of the real cause.
 const cannotProgramPrefix = "The HTTPProxy cannot be programmed:"
 
@@ -293,6 +303,31 @@ var catalog = []ReasonInfo{
 			"service hands out, so they are not being sent any traffic. The rest are serving.",
 		Remediation: "Check that those machines have an address of the family the service publishes.",
 		Skill:       SkillBackendNotReachable,
+	},
+	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendAddressNotPublic,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeAllTraffic,
+		Explanation: "An origin on this load balancer resolves to an address that is not public, such as " +
+			"a private, loopback or documentation address. Datum refuses to connect to those, so " +
+			"requests sent to that origin fail.",
+		Remediation: "Point the origin's hostname at a public address. To reach a server on a private " +
+			"network, use a connector instead.",
+		Skill: SkillBackendNotReachable,
+	},
+	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendSettingsNotApplied,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeDegraded,
+		Explanation: "This load balancer's health checks and load balancing settings are not in effect. " +
+			"Traffic still flows, but without them. This happens when another BackendTrafficPolicy is " +
+			"attached to the load balancer's route, where it takes the place of the settings Datum keeps there.",
+		Remediation: "Attach your BackendTrafficPolicy to the load balancer itself rather than its route: " +
+			"target kind: Gateway with the load balancer's own name. There it combines with Datum's " +
+			"settings instead of replacing them.",
+		Skill: SkillBackendNotReachable,
 	},
 	{
 		Reason:        networkingv1alpha.HTTPProxyReasonUnsupportedBackendProtocol,
@@ -550,6 +585,28 @@ var dnsAndCertCatalog = []ReasonInfo{
 		Remediation:   remediationEscalate,
 		Skill:         SkillHostnameNotWorking,
 	},
+	{
+		Reason:        ReasonRecordNotPublished,
+		ConditionType: networkingv1alpha.HostnameConditionDNSRecordProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeOneHostname,
+		Explanation: "This hostname needs a DNS record that you publish with your own DNS provider, " +
+			"and public DNS does not answer with it yet.",
+		Remediation: "Create the record exactly as given at your DNS provider. Datum checks public " +
+			"DNS on its own and notices the record once it resolves.",
+		Skill: SkillHostnameNotWorking,
+	},
+	{
+		Reason:        ReasonRecordNotInEffect,
+		ConditionType: networkingv1alpha.HostnameConditionDNSRecordProgrammed,
+		Actionability: ActionabilityTransient,
+		Scope:         ScopeOneHostname,
+		Explanation: "Datum publishes this hostname's DNS record in its own DNS zone, and the record " +
+			"has not taken effect yet.",
+		Remediation:      remediationWait,
+		Skill:            SkillHostnameNotWorking,
+		ExpectedDuration: windowDNSRecord,
+	},
 
 	// ----------------------------------- one hostname: the certificate
 	{
@@ -661,6 +718,17 @@ var domainCatalog = []ReasonInfo{
 		Explanation:   "The record proving you own this domain is there, but its value is not the one Datum asked for.",
 		Remediation: "Replace the value with the one the domain gives, exactly — no added quotes " +
 			"and no trailing spaces. If you have an older record from a previous attempt, remove it.",
+		Skill: SkillDomainVerification,
+	},
+	{
+		Reason:        networkingv1alpha.DomainReasonAddressNotPublic,
+		ConditionType: networkingv1alpha.DomainConditionVerified,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeOneHostname,
+		Explanation: "Datum did not fetch the HTTP token, because the token URL, or a redirect it " +
+			"returned, leads to a private or other non-public address.",
+		Remediation: "Serve the token from a public address, and keep any redirect from it on public " +
+			"addresses. If the site is reachable only privately, verify with the DNS record instead.",
 		Skill: SkillDomainVerification,
 	},
 	{

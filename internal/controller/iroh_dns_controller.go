@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ import (
 	"go.datum.net/network-services-operator/internal/connectorbinding"
 	"go.datum.net/network-services-operator/internal/downstreamclient"
 	"go.datum.net/network-services-operator/internal/iroh"
+	"go.datum.net/network-services-operator/internal/util/addressrange"
 )
 
 const (
@@ -66,9 +68,12 @@ const (
 	connectorReasonIrohDeferredToOwner = "DeferredToOwner"
 	connectorReasonIrohPending         = "Pending"
 	connectorReasonIrohKeyUnbound      = "KeyBindingNotVerified"
+	connectorReasonIrohNoPublicAddress = "NoPublicAddress"
 
 	irohDeferredToOwnerMessage = "This endpoint ID is already published by another connector."
 	irohKeyUnboundMessage      = "Connector status does not carry a verified binding to its endpoint key."
+	irohPendingMessage         = "Connector status does not yet carry connection details."
+	irohNoPublicAddressMessage = "Connector status carries no relay and no public address to publish."
 )
 
 // allowedIrohControllerNames is the set of ConnectorClass.spec.controllerName
@@ -151,12 +156,11 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	if !ok {
-		// Status not yet populated by the agent. If we previously claimed
-		// this endpoint id, release so a sibling can take over.
 		if err := r.releaseIfOwner(ctx, &connector); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, connectorReasonIrohPending, "Connector status does not yet carry connection details.")
+		reason, message := irohUnpublishedReason(&connector)
+		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, reason, message)
 	}
 
 	desired.Labels[irohDNSKeyBindingLabel] = string(verdict)
@@ -362,7 +366,8 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 		return nil, false, nil
 	}
 	pk := connector.Status.ConnectionDetails.PublicKey
-	if pk.HomeRelay == "" && len(pk.Addresses) == 0 {
+	publicAddresses := publicIrohAddresses(pk.Addresses)
+	if pk.HomeRelay == "" && len(publicAddresses) == 0 {
 		return nil, false, nil
 	}
 
@@ -377,7 +382,7 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 	}
 	ttl := int64(cfg.TTLSeconds)
 
-	entries := make([]dnsv1alpha1.RecordEntry, 0, 1+len(pk.Addresses))
+	entries := make([]dnsv1alpha1.RecordEntry, 0, 1+len(publicAddresses))
 	if pk.HomeRelay != "" {
 		entries = append(entries, dnsv1alpha1.RecordEntry{
 			Name: recordName,
@@ -391,7 +396,7 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 	// (iroh-relay-0.95.1/src/endpoint_info.rs:307-312). Joining multiple
 	// addrs with whitespace into a single TXT line makes the whole line
 	// fail to parse, so iroh sees no direct addresses.
-	for _, a := range sortIrohAddresses(pk.Addresses) {
+	for _, a := range sortIrohAddresses(publicAddresses) {
 		entries = append(entries, dnsv1alpha1.RecordEntry{
 			Name: recordName,
 			TTL:  &ttl,
@@ -422,6 +427,28 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 		},
 	}
 	return drs, true, nil
+}
+
+func publicIrohAddresses(addrs []networkingv1alpha1.PublicKeyConnectorAddress) []networkingv1alpha1.PublicKeyConnectorAddress {
+	return slices.DeleteFunc(slices.Clone(addrs), func(a networkingv1alpha1.PublicKeyConnectorAddress) bool {
+		addr, err := netip.ParseAddr(a.Address)
+		if err != nil {
+			return true
+		}
+		_, refused := addressrange.RefusedAtEdge(addr)
+		return refused
+	})
+}
+
+func irohUnpublishedReason(connector *networkingv1alpha1.Connector) (string, string) {
+	details := connector.Status.ConnectionDetails
+	if details == nil || details.PublicKey == nil {
+		return connectorReasonIrohPending, irohPendingMessage
+	}
+	if pk := details.PublicKey; pk.Id != "" && pk.HomeRelay == "" && len(pk.Addresses) > 0 {
+		return connectorReasonIrohNoPublicAddress, irohNoPublicAddressMessage
+	}
+	return connectorReasonIrohPending, irohPendingMessage
 }
 
 // sortIrohAddresses returns a deterministically-ordered copy of the

@@ -198,7 +198,7 @@ importers:
         version: 1.21.3(zod@4.6.7)
       '@datum-cloud/datum-ui':
         specifier: ^3.12.0
-        version: 3.12.1(93051f3771e51441d86598992bbb8c5c)
+        version: 3.12.1(9eb1930d8fcbf037194219ace87b01f1)
       '@datum-cloud/portal-plugin-sdk':
         specifier: ^1.1.0
         version: 1.1.0(react@19.2.9)
@@ -250,7 +250,7 @@ importers:
         version: 9.2.8(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@tanstack/react-virtual':
         specifier: ^3.14.10
-        version: 3.14.29(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+        version: 3.14.31(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@testing-library/jest-dom':
         specifier: ^6.6.3
         version: 6.10.0(@testing-library/dom@10.4.2)
@@ -1490,8 +1490,8 @@ packages:
     peerDependencies:
       react: '>=18'
 
-  '@tanstack/react-virtual@3.14.29':
-    resolution: {integrity: sha512-NxuAWagvxdpEYh/7+VWEIKDorOMRYD2SfkD7y3JAIm40Tl3yYPrL1dHpHOdSb2Z4qlCKRKWRDcy/6s/qDbqpWg==}
+  '@tanstack/react-virtual@3.14.31':
+    resolution: {integrity: sha512-PUCZlf1Lmg8wFrmosu/Nk82OMQTTjzjffqRN33cgzDuAno9wxGf9SaULhHE7VWePsmqaYmQ6V6dNnpX7QPx+Pg==}
     peerDependencies:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
       react-dom: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -1503,8 +1503,8 @@ packages:
     resolution: {integrity: sha512-M4D6fY5jnc7z7TaoD3Pjvz5R+8MbhzCGYdkcFf2T1AgjigwLinvFWZh6mtqfN016A7yGIroOL0GiTlVGsTh6Vg==}
     engines: {node: '>=20'}
 
-  '@tanstack/virtual-core@3.19.14':
-    resolution: {integrity: sha512-3z6q1IVEwPqkXJCOGkfpGKrGCFUDgQFHFlKCOxHJZ59+fuHOBfEgY6RDD+1RrqWRrhKnKTafby6r9QoH8AWaNA==}
+  '@tanstack/virtual-core@3.19.16':
+    resolution: {integrity: sha512-bdHBFIYGLvR/yb7slnoR+PdbgxBnLG2emsjxpOrXBbY9scz6hNyCYJqA2oXEF/xOYcy8iyxO413qMgBbwkBjmQ==}
 
   '@testing-library/dom@10.4.2':
     resolution: {integrity: sha512-yzr2S9HyAIdhz2/6qHgbs665Q7PKVcDF05vsOlHPxG1mo36gKVesdYVeDLnXgfjJ03CrKRk08knc6+E/9m8v2Q==}
@@ -2937,7 +2937,7 @@ snapshots:
     dependencies:
       ai: 7.0.163(zod@4.6.7)
 
-  '@datum-cloud/datum-ui@3.12.1(93051f3771e51441d86598992bbb8c5c)':
+  '@datum-cloud/datum-ui@3.12.1(9eb1930d8fcbf037194219ace87b01f1)':
     dependencies:
       '@datum-cloud/datum-ui-assistant-core': 0.1.0(ai@7.0.163(zod@4.6.7))
       '@radix-ui/react-avatar': 1.3.1(@types/react-dom@19.2.7(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
@@ -2970,7 +2970,7 @@ snapshots:
       '@conform-to/react': 1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@conform-to/zod': 1.21.3(zod@4.6.7)
       '@tanstack/react-table': 9.2.8(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
-      '@tanstack/react-virtual': 3.14.29(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+      '@tanstack/react-virtual': 3.14.31(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       ai: 7.0.163(zod@4.6.7)
       date-fns: 4.4.0
       date-fns-tz: 3.2.0(date-fns@4.4.0)
@@ -3755,9 +3755,9 @@ snapshots:
     transitivePeerDependencies:
       - react-dom
 
-  '@tanstack/react-virtual@3.14.29(react-dom@19.2.9(react@19.2.9))(react@19.2.9)':
+  '@tanstack/react-virtual@3.14.31(react-dom@19.2.9(react@19.2.9))(react@19.2.9)':
     dependencies:
-      '@tanstack/virtual-core': 3.19.14
+      '@tanstack/virtual-core': 3.19.16
       react: 19.2.9
       react-dom: 19.2.9(react@19.2.9)
 
@@ -3767,7 +3767,7 @@ snapshots:
     dependencies:
       '@tanstack/store': 0.11.2
 
-  '@tanstack/virtual-core@3.19.14': {}
+  '@tanstack/virtual-core@3.19.16': {}
 
   '@testing-library/dom@10.4.2':
     dependencies:

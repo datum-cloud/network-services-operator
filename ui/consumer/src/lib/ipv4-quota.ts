@@ -21,15 +21,31 @@ export interface Ipv4Availability {
 }
 
 export const IPV4_COPY = {
-  optionLabel: 'IPv4',
   paidAddOn: 'Public IPv4 is a paid add-on.',
   requestAction: 'Request IPv4 address',
-  noAllocation: 'This project doesn’t have a public IPv4 allocation.',
-  usedUp: 'This project has used all of its public IPv4 addresses.',
-  checking: 'Checking this project’s public IPv4 allocation…',
+  noAllocation: 'Want IPv4 as well? Request an address and we’ll set it up for this project.',
+  usedUp: 'This project can’t add another IPv4 address right now. To add IPv4 here, request another address.',
+  sectionLabel: 'Public addresses',
+  ipv6OnlyLabel: 'IPv6 only',
+  ipv6OnlyDescription: 'One IPv6 address per location. Included.',
+  dualStackLabel: 'IPv6 + IPv4',
+  dualStackDescription: 'Adds a public IPv4 address in each location. Billed as an add-on.',
   quotaRefused:
     'This load balancer couldn’t get a public IPv4 address because the project’s IPv4 allocation is used up. Its IPv6 address isn’t affected.',
 } as const;
+
+export function ipv4InUseMessage(limit: number): string {
+  const which = limit === 1 ? 'its only IPv4 address' : limit === 2 ? 'both of its IPv4 addresses' : `all ${limit} of its IPv4 addresses`;
+  return `This project is already using ${which}. To add IPv4 here, request another address.`;
+}
+
+export function ipv4UnavailableMessage(availability: Ipv4Availability): string | undefined {
+  if (availability.state === 'loading' || availability.canChoose) return undefined;
+  if (availability.state === 'used-up' && availability.limit !== undefined && (availability.available ?? 0) <= 0) {
+    return ipv4InUseMessage(availability.limit);
+  }
+  return availability.disabledReason ?? IPV4_COPY.noAllocation;
+}
 
 export function ipv4LocationsWarning(locations: number, available: number): string {
   const left = `${available} public IPv4 ${available === 1 ? 'address' : 'addresses'}`;

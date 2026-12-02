@@ -4,6 +4,8 @@ import {
   buildIpv4QuotaIncreaseRequest,
   deriveIpv4Availability,
   IPV4_COPY,
+  ipv4InUseMessage,
+  ipv4UnavailableMessage,
   isIpv4QuotaRefusal,
   isQuotaRefusalError,
   isQuotaRefusalMessage,
@@ -169,5 +171,27 @@ describe('isIpv4QuotaRefusal', () => {
         ],
       })
     ).toBe(false);
+  });
+});
+
+describe('ipv4UnavailableMessage', () => {
+  it('says nothing while loading or when IPv4 can be chosen', () => {
+    expect(ipv4UnavailableMessage(deriveIpv4Availability(IPV4_VERDICTS.loading))).toBeUndefined();
+    expect(ipv4UnavailableMessage(deriveIpv4Availability(IPV4_VERDICTS.available))).toBeUndefined();
+  });
+
+  it('offers IPv4 to a project without an allocation', () => {
+    expect(ipv4UnavailableMessage(deriveIpv4Availability(IPV4_VERDICTS.noAllocation))).toBe(IPV4_COPY.noAllocation);
+    expect(ipv4UnavailableMessage(deriveIpv4Availability(IPV4_VERDICTS.missing))).toBe(IPV4_COPY.noAllocation);
+  });
+
+  it('counts the addresses in use once none are left', () => {
+    expect(ipv4UnavailableMessage(deriveIpv4Availability(IPV4_VERDICTS.usedUp))).toBe(ipv4InUseMessage(1));
+  });
+
+  it('does not claim every address is in use when the host denies with addresses left', () => {
+    const availability = deriveIpv4Availability({ ...IPV4_VERDICTS.available, denied: true });
+    expect(availability.state).toBe('used-up');
+    expect(ipv4UnavailableMessage(availability)).toBe(IPV4_COPY.usedUp);
   });
 });

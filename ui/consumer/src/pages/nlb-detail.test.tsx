@@ -2,6 +2,7 @@ import NlbDetail from './nlb-detail';
 import { ApiError } from '../lib/api';
 import { IPV4_FAILED_COPY, IPV4_RETRY_COPY } from '../components/ipv4-quota-callout';
 import { buildIpv4QuotaIncreaseRequest, IPV4_COPY } from '../lib/ipv4-quota';
+import { dualStackRadio, ipv6OnlyRadio } from '../test/ip-family';
 import { fakePortalHost } from '../test/portal-host';
 import * as api from '../lib/api';
 import type { NetworkLoadBalancer, NetworkLoadBalancerRoute, NetworkService } from '../schema';
@@ -503,7 +504,7 @@ describe('NlbDetail edit listener with IPv4', () => {
     openEdit();
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Edit TCP 6565');
-    expect(within(dialog).getByRole('checkbox', { name: IPV4_COPY.optionLabel })).toBeChecked();
+    expect(dualStackRadio(within(dialog))).toBeChecked();
   });
 
   it('asks before releasing IPv4, before any write', async () => {
@@ -511,7 +512,7 @@ describe('NlbDetail edit listener with IPv4', () => {
     const dialog = await screen.findByRole('dialog');
     const fetchMock = vi.mocked(globalThis.fetch);
     fetchMock.mockClear();
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: IPV4_COPY.optionLabel }));
+    fireEvent.click(ipv6OnlyRadio(within(dialog)));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('button', { name: 'Release IPv4 and save' })).toBeInTheDocument();
     expect(apiWrites(fetchMock)).toEqual([]);
@@ -523,7 +524,7 @@ describe('NlbDetail edit listener with IPv4', () => {
     const fetchMock = vi.mocked(globalThis.fetch);
     fetchMock.mockClear();
 
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: IPV4_COPY.optionLabel }));
+    fireEvent.click(ipv6OnlyRadio(within(dialog)));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Release IPv4 and save' }));
 
@@ -554,7 +555,7 @@ describe('NlbDetail edit listener with IPv4', () => {
     openEdit({ ...redis, addressFamilies: { 'tcp-6565': ['IPv6'] } });
     fetchMock.mockClear();
     const reopened = await screen.findByRole('dialog');
-    expect(within(reopened).getByRole('checkbox', { name: IPV4_COPY.optionLabel })).not.toBeChecked();
+    expect(dualStackRadio(within(reopened))).not.toBeChecked();
     fireEvent.click(within(reopened).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(apiWrites(fetchMock).map(([method, path]) => [method, path])).toEqual([

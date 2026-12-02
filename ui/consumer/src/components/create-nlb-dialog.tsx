@@ -41,9 +41,7 @@ export function FieldApiError({ message }: { message: string | undefined }) {
 }
 
 export function QuotaRefusedNote({ onRequest }: { onRequest: () => void }) {
-  return (
-    <Ipv4Note tone="danger" lines={[IPV4_COPY.usedUp, IPV4_COPY.paidAddOn]} onRequest={onRequest} />
-  );
+  return <Ipv4Note tone="danger" lines={[IPV4_COPY.usedUp]} onRequest={onRequest} />;
 }
 
 export function StepHeading({ step, title, hint }: { step: number; title: string; hint: string }) {

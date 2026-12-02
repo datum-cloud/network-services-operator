@@ -1,7 +1,8 @@
 import { CreateNlbDialog } from './create-nlb-dialog';
 import type { NlbCreatePreset } from './nlb-empty-state';
 import * as api from '../lib/api';
-import { IPV4_COPY } from '../lib/ipv4-quota';
+import { IPV4_COPY, ipv4InUseMessage } from '../lib/ipv4-quota';
+import { dualStackRadio, ipv6OnlyRadio } from '../test/ip-family';
 import { fakePortalHost, IPV4_VERDICTS } from '../test/portal-host';
 import type { Network, NetworkService } from '../schema';
 import type { ResourceQuotaVerdict } from '@datum-cloud/portal-plugin-sdk';
@@ -79,10 +80,6 @@ function renderDialog(
   );
   const { rerender } = render(ui());
   return { onOpenChange, host, rerender: () => rerender(ui()) };
-}
-
-function ipv4Box() {
-  return screen.getByRole('checkbox', { name: IPV4_COPY.optionLabel });
 }
 
 // Comboboxes in form order: network, protocol, backend, backend port, probe port.
@@ -299,10 +296,9 @@ describe('CreateNlbDialog', () => {
   describe('IPv4', () => {
     it('offers IPv4 unchecked next to an always-on IPv6 when the project has addresses left', () => {
       renderDialog({ protocol: 'TCP', port: 5432 });
-      expect(screen.getByRole('checkbox', { name: 'IPv6' })).toBeDisabled();
-      expect(screen.getByRole('checkbox', { name: 'IPv6' })).toBeChecked();
-      expect(ipv4Box()).toBeEnabled();
-      expect(ipv4Box()).not.toBeChecked();
+      expect(ipv6OnlyRadio()).toBeChecked();
+      expect(dualStackRadio()).toBeEnabled();
+      expect(dualStackRadio()).not.toBeChecked();
       expect(screen.queryByText(IPV4_COPY.requestAction)).not.toBeInTheDocument();
     });
 
@@ -314,7 +310,7 @@ describe('CreateNlbDialog', () => {
         renderDialog({ protocol: 'TCP', port: 5432 });
 
         fireEvent.change(screen.getByPlaceholderText('e.g. edge-nlb'), { target: { value: 'db' } });
-        fireEvent.click(ipv4Box());
+        fireEvent.click(dualStackRadio());
         choose(2, 'postgres');
         choose(3, 'pg · 5432/TCP');
         fireEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -329,7 +325,7 @@ describe('CreateNlbDialog', () => {
 
     it('disables IPv4 without explanation while the allocation loads', () => {
       renderDialog({ protocol: 'TCP', port: 5432 }, undefined, IPV4_VERDICTS.loading);
-      expect(ipv4Box()).toBeDisabled();
+      expect(dualStackRadio()).toBeDisabled();
       expect(screen.queryByText(IPV4_COPY.noAllocation)).not.toBeInTheDocument();
       expect(screen.queryByText(IPV4_COPY.requestAction)).not.toBeInTheDocument();
     });
@@ -339,14 +335,14 @@ describe('CreateNlbDialog', () => {
       ['unreadable bucket', { isLoading: false, isUnknown: true, denied: false }, IPV4_COPY.noAllocation],
       ['counts absent', { isLoading: false, isUnknown: false, denied: false }, IPV4_COPY.noAllocation],
       ['zero allowed', IPV4_VERDICTS.noAllocation, IPV4_COPY.noAllocation],
-      ['used up', IPV4_VERDICTS.usedUp, IPV4_COPY.usedUp],
+      ['used up', IPV4_VERDICTS.usedUp, ipv4InUseMessage(1)],
     ] satisfies [string, ResourceQuotaVerdict, string][])(
-      'disables IPv4 with the reason, paid add-on note and request action: %s',
+      'disables IPv4 with the reason, add-on description and request action: %s',
       (_, verdict, reason) => {
         renderDialog({ protocol: 'TCP', port: 5432 }, undefined, verdict);
-        expect(ipv4Box()).toBeDisabled();
+        expect(dualStackRadio()).toBeDisabled();
         expect(screen.getByText(reason)).toBeInTheDocument();
-        expect(screen.getByText(IPV4_COPY.paidAddOn)).toBeInTheDocument();
+        expect(screen.getByText(IPV4_COPY.dualStackDescription)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: IPV4_COPY.requestAction })).toBeInTheDocument();
       }
     );
@@ -373,19 +369,19 @@ describe('CreateNlbDialog', () => {
         const fetchMock = vi.fn().mockResolvedValue(ok());
         globalThis.fetch = fetchMock as unknown as typeof fetch;
         const { host, rerender } = renderDialog({ protocol: 'TCP', port: 5432 });
-        fireEvent.click(ipv4Box());
-        expect(ipv4Box()).toBeChecked();
+        fireEvent.click(dualStackRadio());
+        expect(dualStackRadio()).toBeChecked();
 
         host.useResourceQuota.mockReturnValue(IPV4_VERDICTS.usedUp);
         rerender();
-        expect(ipv4Box()).toBeDisabled();
-        expect(ipv4Box()).not.toBeChecked();
-        expect(screen.getByText(IPV4_COPY.usedUp)).toBeInTheDocument();
+        expect(dualStackRadio()).toBeDisabled();
+        expect(dualStackRadio()).not.toBeChecked();
+        expect(screen.getByText(ipv4InUseMessage(1))).toBeInTheDocument();
 
         host.useResourceQuota.mockReturnValue(IPV4_VERDICTS.available);
         rerender();
-        expect(ipv4Box()).toBeEnabled();
-        expect(ipv4Box()).not.toBeChecked();
+        expect(dualStackRadio()).toBeEnabled();
+        expect(dualStackRadio()).not.toBeChecked();
 
         fireEvent.change(screen.getByPlaceholderText('e.g. edge-nlb'), { target: { value: 'db' } });
         choose(2, 'postgres');
@@ -410,7 +406,7 @@ describe('CreateNlbDialog', () => {
         choose(2, 'global-web');
         choose(3, 'web · 443/TCP');
         expect(screen.queryByText(/serves 3 locations/)).not.toBeInTheDocument();
-        fireEvent.click(ipv4Box());
+        fireEvent.click(dualStackRadio());
 
         expect(
           screen.getByText(
@@ -445,7 +441,7 @@ describe('CreateNlbDialog', () => {
         const { onOpenChange } = renderDialog({ protocol: 'TCP', port: 5432 });
 
         fireEvent.change(screen.getByPlaceholderText('e.g. edge-nlb'), { target: { value: 'db' } });
-        fireEvent.click(ipv4Box());
+        fireEvent.click(dualStackRadio());
         choose(2, 'postgres');
         choose(3, 'pg · 5432/TCP');
         fireEvent.click(screen.getByRole('button', { name: 'Create' }));

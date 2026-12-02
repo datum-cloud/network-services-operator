@@ -1,16 +1,18 @@
-import { IPV4_COPY, type Ipv4Availability, ipv4LocationsWarning } from '../lib/ipv4-quota';
+import {
+  IPV4_COPY,
+  type Ipv4Availability,
+  ipv4LocationsWarning,
+  ipv4UnavailableMessage,
+} from '../lib/ipv4-quota';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
 import { useField } from '@datum-cloud/datum-ui/form';
-import { Label } from '@datum-cloud/datum-ui/label';
-import { useEffect, useId, useRef } from 'react';
+import { Icon } from '@datum-cloud/datum-ui/icons';
+import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
+import { InfoIcon, TriangleAlertIcon } from 'lucide-react';
+import { type ReactNode, useEffect, useId, useRef } from 'react';
 
-export const IP_FAMILY_COPY = {
-  label: 'Address families',
-  ipv6: 'IPv6',
-  ipv6Hint: 'Always on',
-  description: 'Each location the load balancer serves gets one address of each family.',
-} as const;
+const IPV6_ONLY = 'ipv6';
+const DUAL_STACK = 'dual';
 
 export function isChecked(value: unknown): boolean {
   return value === true || value === 'on' || value === 'true';
@@ -29,8 +31,7 @@ export function IpFamilyField({
   hasIpv4?: boolean;
   resetKey?: number;
 }) {
-  const ipv6Id = useId();
-  const ipv4Id = useId();
+  const id = useId();
   const { control } = useField('ipv4');
   const checked = isChecked(control.value);
   const enabled = hasIpv4 || availability.canChoose;
@@ -46,54 +47,113 @@ export function IpFamilyField({
     control.change(hasIpv4);
   }, [resetKey, hasIpv4, control]);
 
-  const explainDisabled = !enabled && availability.state !== 'loading';
-  const adding = checked && !hasIpv4;
+  const unavailable = enabled ? undefined : ipv4UnavailableMessage(availability);
   const short =
-    adding &&
+    checked &&
+    !hasIpv4 &&
     availability.available !== undefined &&
     locations !== undefined &&
     locations > availability.available;
 
+  const note = unavailable ? (
+    <CardNote icon={InfoIcon} onRequest={onRequest}>
+      {unavailable}
+    </CardNote>
+  ) : short ? (
+    <CardNote icon={TriangleAlertIcon} tone="warning" onRequest={onRequest}>
+      {ipv4LocationsWarning(locations, availability.available ?? 0)}
+    </CardNote>
+  ) : undefined;
+
   return (
-    <div className="flex flex-col gap-2" role="group" aria-label={IP_FAMILY_COPY.label}>
-      <p className="text-sm font-medium">{IP_FAMILY_COPY.label}</p>
-      <p className="text-muted-foreground text-xs">{IP_FAMILY_COPY.description}</p>
-      <div className="flex items-center space-x-2">
-        <Checkbox id={ipv6Id} checked disabled aria-label={IP_FAMILY_COPY.ipv6} />
-        <Label htmlFor={ipv6Id} className="text-sm font-normal">
-          {IP_FAMILY_COPY.ipv6}
-          <span className="text-muted-foreground ml-2 text-xs">{IP_FAMILY_COPY.ipv6Hint}</span>
-        </Label>
-      </div>
-      <div className="flex items-center space-x-2">
-        <Checkbox
-          id={ipv4Id}
-          checked={checked}
-          disabled={!enabled}
-          onCheckedChange={(value) => control.change(value === true)}
+    <div className="flex flex-col gap-2">
+      <p id={`${id}-label`} className="text-sm font-medium">
+        {IPV4_COPY.sectionLabel}
+      </p>
+      <RadioGroup
+        aria-labelledby={`${id}-label`}
+        value={checked ? DUAL_STACK : IPV6_ONLY}
+        onValueChange={(next) => control.change(next === DUAL_STACK)}
+        className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
+        <FamilyCard id={`${id}-ipv6`} value={IPV6_ONLY} title={IPV4_COPY.ipv6OnlyLabel}>
+          {IPV4_COPY.ipv6OnlyDescription}
+        </FamilyCard>
+        <FamilyCard
+          id={`${id}-dual`}
+          value={DUAL_STACK}
+          title={IPV4_COPY.dualStackLabel}
+          disabled={!enabled}>
+          {IPV4_COPY.dualStackDescription}
+        </FamilyCard>
+      </RadioGroup>
+      {note}
+    </div>
+  );
+}
+
+function FamilyCard({
+  id,
+  value,
+  title,
+  disabled = false,
+  children,
+}: {
+  id: string;
+  value: string;
+  title: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-disabled={disabled || undefined}
+      className="has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/3 flex flex-col rounded-lg border transition-colors">
+      <label
+        htmlFor={id}
+        className={`flex flex-1 items-start gap-2.5 p-3 ${disabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-muted/40 cursor-pointer'}`}>
+        <RadioGroupItem
+          id={id}
+          value={value}
+          disabled={disabled}
+          aria-labelledby={`${id}-title`}
+          aria-describedby={`${id}-description`}
+          className="mt-0.5 shrink-0"
         />
-        <Label
-          htmlFor={ipv4Id}
-          className={`text-sm font-normal ${enabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}>
-          {IPV4_COPY.optionLabel}
-        </Label>
-      </div>
-      {availability.state === 'loading' && !hasIpv4 && (
-        <p className="text-muted-foreground text-xs">{IPV4_COPY.checking}</p>
-      )}
-      {explainDisabled && (
-        <Ipv4Note
-          lines={[availability.disabledReason ?? IPV4_COPY.noAllocation, IPV4_COPY.paidAddOn]}
-          onRequest={onRequest}
-        />
-      )}
-      {short && (
-        <Ipv4Note
-          tone="warning"
-          lines={[ipv4LocationsWarning(locations, availability.available ?? 0)]}
-          onRequest={onRequest}
-        />
-      )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span id={`${id}-title`} className="text-sm font-medium">
+            {title}
+          </span>
+          <span id={`${id}-description`} className="text-muted-foreground text-xs">
+            {children}
+          </span>
+        </span>
+      </label>
+    </div>
+  );
+}
+
+function CardNote({
+  icon,
+  tone = 'muted',
+  onRequest,
+  children,
+}: {
+  icon: typeof InfoIcon;
+  tone?: 'muted' | 'warning';
+  onRequest: () => void;
+  children: ReactNode;
+}) {
+  const color =
+    tone === 'warning'
+      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+      : 'bg-muted/50 text-muted-foreground';
+  return (
+    <div className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-xs ${color}`}>
+      <Icon icon={icon} size={14} className="shrink-0" />
+      <span className="min-w-0 flex-1">{children}</span>
+      <Button type="secondary" theme="outline" size="xs" htmlType="button" className="shrink-0" onClick={onRequest}>
+        {IPV4_COPY.requestAction}
+      </Button>
     </div>
   );
 }

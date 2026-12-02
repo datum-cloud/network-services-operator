@@ -3,8 +3,9 @@ import { toAddListenerRequests, toNlbCreateErrors } from './nlb-create-form';
 import { LISTENER_CHANGED_COPY } from './nlb-listener-changes';
 import type { ListenerRow } from './nlb-overview-model';
 import * as api from '../lib/api';
-import { IPV4_COPY } from '../lib/ipv4-quota';
+import { IPV4_COPY, ipv4InUseMessage } from '../lib/ipv4-quota';
 import type { NetworkLoadBalancer, NetworkService } from '../schema';
+import { dualStackRadio, ipv6OnlyRadio } from '../test/ip-family';
 import { fakePortalHost, IPV4_VERDICTS } from '../test/portal-host';
 import type { ResourceQuotaVerdict } from '@datum-cloud/portal-plugin-sdk';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -52,10 +53,6 @@ const wide: NetworkService = {
   name: 'wide',
   summary: { locations: 3, members: 3, healthy: 3 },
 };
-
-function ipv4Box() {
-  return screen.getByRole('checkbox', { name: IPV4_COPY.optionLabel });
-}
 
 function ok() {
   return { ok: true, status: 200, json: async () => ({}) };
@@ -227,10 +224,10 @@ describe('AddListenerDialog', () => {
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       renderDialog();
 
-      expect(ipv4Box()).toBeEnabled();
-      expect(ipv4Box()).not.toBeChecked();
+      expect(dualStackRadio()).toBeEnabled();
+      expect(dualStackRadio()).not.toBeChecked();
       addUdp7777();
-      fireEvent.click(ipv4Box());
+      fireEvent.click(dualStackRadio());
       fireEvent.click(screen.getByRole('button', { name: 'Add listener' }));
 
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
@@ -242,14 +239,14 @@ describe('AddListenerDialog', () => {
   it.each([
     ['missing bucket', IPV4_VERDICTS.missing, IPV4_COPY.noAllocation],
     ['zero allowed', IPV4_VERDICTS.noAllocation, IPV4_COPY.noAllocation],
-    ['used up', IPV4_VERDICTS.usedUp, IPV4_COPY.usedUp],
+    ['used up', IPV4_VERDICTS.usedUp, ipv4InUseMessage(1)],
   ] satisfies [string, ResourceQuotaVerdict, string][])(
     'disables IPv4 and offers the request for this NLB: %s',
     (_, verdict, reason) => {
       const { host } = renderDialog(verdict);
-      expect(ipv4Box()).toBeDisabled();
+      expect(dualStackRadio()).toBeDisabled();
       expect(screen.getByText(reason)).toBeInTheDocument();
-      expect(screen.getByText(IPV4_COPY.paidAddOn)).toBeInTheDocument();
+      expect(screen.getByText(IPV4_COPY.dualStackDescription)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: IPV4_COPY.requestAction }));
       expect(host.requestQuotaIncrease).toHaveBeenCalledWith(
         expect.objectContaining({ context: 'Public IPv4 address for network load balancer edge-nlb.' })
@@ -259,7 +256,7 @@ describe('AddListenerDialog', () => {
 
   it('disables IPv4 without explanation while the allocation loads', () => {
     renderDialog(IPV4_VERDICTS.loading);
-    expect(ipv4Box()).toBeDisabled();
+    expect(dualStackRadio()).toBeDisabled();
     expect(screen.queryByText(IPV4_COPY.requestAction)).not.toBeInTheDocument();
   });
 
@@ -273,7 +270,7 @@ describe('AddListenerDialog', () => {
       fireEvent.change(screen.getByPlaceholderText('e.g. 7777'), { target: { value: '8080' } });
       choose(1, 'wide');
       choose(2, 'health · 8080/TCP');
-      fireEvent.click(ipv4Box());
+      fireEvent.click(dualStackRadio());
 
       expect(screen.getByText(/serves 3 locations and the project has 1 public IPv4 address left/)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: IPV4_COPY.requestAction })).toBeInTheDocument();
@@ -469,8 +466,8 @@ describe('AddListenerDialog editing', () => {
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       renderEdit(row());
 
-      expect(ipv4Box()).not.toBeChecked();
-      fireEvent.click(ipv4Box());
+      expect(dualStackRadio()).not.toBeChecked();
+      fireEvent.click(dualStackRadio());
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
@@ -550,8 +547,8 @@ describe('AddListenerDialog editing', () => {
 
   it('won’t add IPv4 to an existing listener when the project has none left', () => {
     const { host } = renderEdit(row(), withUdp, IPV4_VERDICTS.usedUp);
-    expect(ipv4Box()).toBeDisabled();
-    expect(screen.getByText(IPV4_COPY.usedUp)).toBeInTheDocument();
+    expect(dualStackRadio()).toBeDisabled();
+    expect(screen.getByText(ipv4InUseMessage(1))).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: IPV4_COPY.requestAction }));
     expect(host.requestQuotaIncrease).toHaveBeenCalledWith(
       expect.objectContaining({ context: 'Public IPv4 address for network load balancer edge-nlb.' })
@@ -560,8 +557,8 @@ describe('AddListenerDialog editing', () => {
 
   it('keeps an existing IPv4 address checked and changeable when the project has none left', () => {
     renderEdit(row(), withUdpIpv4, IPV4_VERDICTS.usedUp);
-    expect(ipv4Box()).toBeChecked();
-    expect(ipv4Box()).toBeEnabled();
+    expect(dualStackRadio()).toBeChecked();
+    expect(dualStackRadio()).toBeEnabled();
     expect(screen.queryByText(IPV4_COPY.usedUp)).not.toBeInTheDocument();
   });
 
@@ -572,7 +569,7 @@ describe('AddListenerDialog editing', () => {
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       renderEdit(row(), withUdpIpv4);
 
-      fireEvent.click(ipv4Box());
+      fireEvent.click(ipv6OnlyRadio());
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
       expect(
@@ -584,7 +581,7 @@ describe('AddListenerDialog editing', () => {
       expect(fetchMock).not.toHaveBeenCalled();
 
       fireEvent.click(screen.getByRole('button', { name: 'Keep IPv4' }));
-      await waitFor(() => expect(ipv4Box()).toBeChecked());
+      await waitFor(() => expect(dualStackRadio()).toBeChecked());
       expect(screen.queryByRole('button', { name: 'Release IPv4 and save' })).not.toBeInTheDocument();
       expect(fetchMock).not.toHaveBeenCalled();
 
@@ -602,7 +599,7 @@ describe('AddListenerDialog editing', () => {
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       renderEdit(row(), withUdpIpv4);
 
-      fireEvent.click(ipv4Box());
+      fireEvent.click(ipv6OnlyRadio());
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Release IPv4 and save' }));
 

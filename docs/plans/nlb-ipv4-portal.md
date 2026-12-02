@@ -71,13 +71,14 @@ available.
 
 | Bucket state | SDK verdict | `state` | `canChoose` | UI |
 |---|---|---|---|---|
-| Loading | `isLoading` | `loading` | no | IPv4 option disabled, no explanation or action yet |
-| Missing (no grant ever) | `isUnknown` | `unknown` | no | Disabled + `noAllocation` copy + paid add-on + request action |
+| Loading | `isLoading` | `loading` | no | IPv6 + IPv4 card dimmed, no note or action yet |
+| Missing (no grant ever) | `isUnknown` | `unknown` | no | Card dimmed + `noAllocation` note + request action |
 | Unreadable (list error/403) | `isUnknown` | `unknown` | no | Same as missing |
 | Known, counts absent | — | `unknown` | no | Same as missing |
 | `limit` 0 | `denied` | `no-allocation` | no | Same as missing |
-| `limit` > 0, `available` ≤ 0 | `denied` | `used-up` | no | Disabled + `usedUp` copy + paid add-on + request action |
-| `available` ≥ 1 | — | `available` | yes | IPv4 offered, unchecked by default |
+| `limit` > 0, `available` ≤ 0 | `denied` | `used-up` | no | Card dimmed + `ipv4InUseMessage(limit)` note + request action |
+| `denied` with `available` ≥ 1 | `denied` | `used-up` | no | Card dimmed + `usedUp` note + request action |
+| `available` ≥ 1 | — | `available` | yes | IPv6 + IPv4 selectable; IPv6 only is the default |
 
 The API stays the final check: a claim refused despite a stale verdict shows
 up through the refusal path below.
@@ -86,30 +87,36 @@ up through the refusal path below.
 
 ### Choose IPv4 when creating (Task A)
 
-- The create dialog gets an **Address families** field: IPv6 (always on, not
-  removable, since the platform requires it) and IPv4.
-- IPv4 is a checkbox, default off. Checked sends
-  `exposure.addresses[0].families: ['IPv6', 'IPv4']`; unchecked stays
-  `['IPv6']`.
-- Enabled only when `canChoose`. If the verdict flips to not choosable while
-  checked, the box unchecks and becomes disabled.
+- The create dialog gets a **Public addresses** field: two radio cards side
+  by side, **IPv6 only** (default) and **IPv6 + IPv4**. IPv6 is always
+  included, since the platform requires it. The IPv6 + IPv4 description says
+  it is billed as an add-on.
+- IPv6 + IPv4 sends `exposure.addresses[0].families: ['IPv6', 'IPv4']`; IPv6
+  only sends `['IPv6']`. The choice is one boolean form value, `ipv4`.
+- IPv6 + IPv4 is selectable only when `canChoose`. If the verdict flips while
+  it is selected, the selection moves back to IPv6 only and the card dims.
 
 ### Same rules when adding a listener (Task A)
 
 - Add mode only. The new listener gets its own address, so the patch's
   `value.families` follows the same field.
-- Edit mode shows the field too: checking IPv4 adds it to the listener's
-  existing address; unchecking it asks for confirmation before releasing the
-  IPv4 addresses, which can't be kept or guaranteed back.
+- Edit mode shows the cards too: choosing IPv6 + IPv4 adds IPv4 to the
+  listener's existing address; switching to IPv6 only asks for confirmation
+  before releasing the IPv4 addresses, which can't be kept or guaranteed back.
+  A listener that already has IPv4 keeps the card selectable whatever the
+  quota.
 
 ### No allocation or used up (Task A)
 
-Under the disabled IPv4 option, in order:
+Below both cards, one full-width note: an info icon, the reason from
+`ipv4UnavailableMessage(availability)`, and a `requestAction` button that
+calls `useRequestIpv4()(nlbName?)`. In the create dialog `nlbName` is the
+typed name if valid, else omitted. The reason is `noAllocation`, the counted
+`ipv4InUseMessage(limit)` once no addresses are left, or `usedUp` when the
+host denies with addresses still showing.
 
-1. `disabledReason` (`noAllocation` or `usedUp`)
-2. `paidAddOn`
-3. A link-style button `requestAction` that calls `useRequestIpv4()(nlbName?)`.
-   In the create dialog `nlbName` is the typed name if valid, else omitted.
+When IPv6 + IPv4 is selected for more locations than addresses left, the same
+note shows `ipv4LocationsWarning` in amber.
 
 ### Fail closed (Task A, via the shared hook)
 
@@ -192,9 +199,14 @@ All in `IPV4_COPY` (`src/lib/ipv4-quota.ts`).
 
 | Key | Text |
 |---|---|
-| `optionLabel` | IPv4 |
-| `noAllocation` | This project doesn’t have a public IPv4 allocation. |
-| `usedUp` | This project has used all of its public IPv4 addresses. |
+| `sectionLabel` | Public addresses |
+| `ipv6OnlyLabel` | IPv6 only |
+| `ipv6OnlyDescription` | One IPv6 address per location. Included. |
+| `dualStackLabel` | IPv6 + IPv4 |
+| `dualStackDescription` | Adds a public IPv4 address in each location. Billed as an add-on. |
+| `noAllocation` | Want IPv4 as well? Request an address and we’ll set it up for this project. |
+| `usedUp` | This project can’t add another IPv4 address right now. To add IPv4 here, request another address. |
+| `ipv4InUseMessage(limit)` | This project is already using its only IPv4 address / both of its IPv4 addresses / all N of its IPv4 addresses. To add IPv4 here, request another address. |
 | `paidAddOn` | Public IPv4 is a paid add-on. |
 | `requestAction` | Request IPv4 address |
 | `quotaRefused` | This load balancer couldn’t get a public IPv4 address because the project’s IPv4 allocation is used up. Its IPv6 address isn’t affected. |
@@ -207,7 +219,7 @@ Do not show the SDK's `deniedReason`: there is no `ResourceRegistration`
 display name visible to projects, so it renders the raw resource type.
 
 **Follow-up:** pricing is not settled. The copy says "paid add-on" with no
-price. Add the price (or a pricing link) to `paidAddOn` once the IPv4 billing
+price. Add the price (or a pricing link) to `dualStackDescription` and `paidAddOn` once the IPv4 billing
 epic linked from datum-cloud/enhancements#955 lands.
 
 ## Work breakdown
@@ -227,7 +239,7 @@ Owns:
 - `components/create-nlb-dialog.tsx`, `components/create-nlb-dialog.test.tsx`
 - `components/add-listener-dialog.tsx`, `components/add-listener-dialog.test.tsx`
 - new `components/ip-family-field.tsx`, `components/ip-family-field.test.tsx`
-  (the IPv6/IPv4 field with disabled state, reason, paid add-on note and
+  (the IPv6/IPv4 field with disabled state, reason, add-on description and
   request action; takes an `Ipv4Availability` and an `onRequest`)
 
 Tests: every row of the fail-closed table renders the right option state;

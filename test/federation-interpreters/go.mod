@@ -2,7 +2,7 @@ module go.datum.net/network-services-operator/test/federation-interpreters
 
 go 1.26.7
 
-toolchain go1.27.3
+toolchain go1.27.4
 
 require (
 	github.com/karmada-io/karmada v1.19.0

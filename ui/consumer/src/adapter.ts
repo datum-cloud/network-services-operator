@@ -421,7 +421,7 @@ interface RawNetworkLoadBalancerListener {
 
 interface RawNetworkLoadBalancerSpec {
   networkRef?: { name?: string };
-  exposure?: { addresses?: { name?: string }[] };
+  exposure?: { addresses?: { name?: string; families?: string[] }[] };
   listeners?: RawNetworkLoadBalancerListener[];
 }
 
@@ -429,7 +429,7 @@ interface RawNetworkLoadBalancerEndpointStatus {
   requestName?: string;
   location?: string;
   canonicalHostname?: string;
-  addresses?: { family?: string; value?: string }[];
+  addresses?: { family?: string; value?: string; conditions?: RawCondition[] }[];
 }
 
 interface RawNetworkLoadBalancerStatus {
@@ -448,6 +448,14 @@ export interface RawNetworkLoadBalancerList {
 }
 
 const NLB_PROTOCOLS: readonly NlbProtocol[] = ['TCP', 'UDP', 'TLS'];
+
+function sharedAddressNames(listeners: RawNetworkLoadBalancerListener[] | undefined): string[] {
+  const counts = new Map<string, number>();
+  for (const ref of (listeners ?? []).flatMap((l) => l.addressRefs ?? [])) {
+    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count > 1).map(([name]) => name);
+}
 
 function toNetworkLoadBalancerListeners(
   listeners: RawNetworkLoadBalancerListener[] | undefined
@@ -478,7 +486,14 @@ export function toNetworkLoadBalancer(raw: RawNetworkLoadBalancer): NetworkLoadB
     createdAt: raw.metadata?.creationTimestamp ? new Date(raw.metadata.creationTimestamp) : new Date(),
     networkName: raw.spec?.networkRef?.name,
     listeners: toNetworkLoadBalancerListeners(raw.spec?.listeners),
+    sharedAddressNames: sharedAddressNames(raw.spec?.listeners),
     addressNames: (raw.spec?.exposure?.addresses ?? []).map((a) => a.name ?? ''),
+    addressFamilies: Object.fromEntries(
+      (raw.spec?.exposure?.addresses ?? []).map((a) => [
+        a.name ?? '',
+        (a.families ?? []).filter((f): f is 'IPv4' | 'IPv6' => f === 'IPv4' || f === 'IPv6'),
+      ])
+    ),
     endpoints: (raw.status?.endpoints ?? []).map((e) => ({
       requestName: e.requestName ?? '',
       location: e.location ?? '',
@@ -486,6 +501,16 @@ export function toNetworkLoadBalancer(raw: RawNetworkLoadBalancer): NetworkLoadB
       addresses: (e.addresses ?? []).flatMap((a) =>
         a.value ? [{ family: a.family ?? '', value: a.value }] : []
       ),
+      addressStatuses: (e.addresses ?? []).map((a) => ({
+        family: a.family ?? '',
+        value: a.value || undefined,
+        conditions: (a.conditions ?? []).map((c) => ({
+          type: c.type ?? '',
+          status: c.status ?? 'Unknown',
+          reason: c.reason,
+          message: c.message,
+        })),
+      })),
     })),
     readyStatus,
     readyReason: ready?.reason,

@@ -199,6 +199,9 @@ importers:
       '@datum-cloud/datum-ui':
         specifier: ^3.12.0
         version: 3.12.1(93051f3771e51441d86598992bbb8c5c)
+      '@datum-cloud/portal-plugin-sdk':
+        specifier: ^1.1.0
+        version: 1.1.0(react@19.2.9)
       '@tanstack/react-query':
         specifier: 5.101.4
         version: 5.101.4(react@19.2.9)
@@ -610,6 +613,11 @@ packages:
         optional: true
       zod:
         optional: true
+
+  '@datum-cloud/portal-plugin-sdk@1.1.0':
+    resolution: {integrity: sha512-H3n/cdTE0Ro8GbDMyRLwLArIdxgtiI67yH3u5iwkwNePrC8+g2lXJrnp+jVHRrKzmfF/OftjWn+nKr9Tnqbynw==}
+    peerDependencies:
+      react: '>=19.0.0 <20'
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -2977,6 +2985,10 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
       - canvas
+
+  '@datum-cloud/portal-plugin-sdk@1.1.0(react@19.2.9)':
+    dependencies:
+      react: 19.2.9
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

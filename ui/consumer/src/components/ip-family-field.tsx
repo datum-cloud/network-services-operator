@@ -23,22 +23,24 @@ export function IpFamilyField({
   onRequest,
   locations,
   hasIpv4 = false,
+  locked = false,
   resetKey = 0,
 }: {
   availability: Ipv4Availability;
   onRequest: () => void;
   locations?: number;
   hasIpv4?: boolean;
+  locked?: boolean;
   resetKey?: number;
 }) {
   const id = useId();
   const { control } = useField('ipv4');
   const checked = isChecked(control.value);
-  const enabled = hasIpv4 || availability.canChoose;
+  const enabled = !locked && (hasIpv4 || availability.canChoose);
 
   useEffect(() => {
-    if (!enabled && checked) control.change(false);
-  }, [enabled, checked, control]);
+    if (!locked && !enabled && checked) control.change(false);
+  }, [locked, enabled, checked, control]);
 
   const appliedReset = useRef(resetKey);
   useEffect(() => {
@@ -47,7 +49,7 @@ export function IpFamilyField({
     control.change(hasIpv4);
   }, [resetKey, hasIpv4, control]);
 
-  const unavailable = enabled ? undefined : ipv4UnavailableMessage(availability);
+  const unavailable = locked ? undefined : enabled ? undefined : ipv4UnavailableMessage(availability);
   const short =
     checked &&
     !hasIpv4 &&
@@ -55,7 +57,9 @@ export function IpFamilyField({
     locations !== undefined &&
     locations > availability.available;
 
-  const note = unavailable ? (
+  const note = locked ? (
+    <CardNote icon={InfoIcon}>{IPV4_COPY.sharedAddress}</CardNote>
+  ) : unavailable ? (
     <CardNote icon={InfoIcon} onRequest={onRequest}>
       {unavailable}
     </CardNote>
@@ -75,7 +79,7 @@ export function IpFamilyField({
         value={checked ? DUAL_STACK : IPV6_ONLY}
         onValueChange={(next) => control.change(next === DUAL_STACK)}
         className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
-        <FamilyCard id={`${id}-ipv6`} value={IPV6_ONLY} title={IPV4_COPY.ipv6OnlyLabel}>
+        <FamilyCard id={`${id}-ipv6`} value={IPV6_ONLY} title={IPV4_COPY.ipv6OnlyLabel} disabled={locked}>
           {IPV4_COPY.ipv6OnlyDescription}
         </FamilyCard>
         <FamilyCard
@@ -140,7 +144,7 @@ function CardNote({
 }: {
   icon: typeof InfoIcon;
   tone?: 'muted' | 'warning';
-  onRequest: () => void;
+  onRequest?: () => void;
   children: ReactNode;
 }) {
   const color =
@@ -151,9 +155,11 @@ function CardNote({
     <div className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-xs ${color}`}>
       <Icon icon={icon} size={14} className="shrink-0" />
       <span className="min-w-0 flex-1">{children}</span>
-      <Button type="secondary" theme="outline" size="xs" htmlType="button" className="shrink-0" onClick={onRequest}>
-        {IPV4_COPY.requestAction}
-      </Button>
+      {onRequest && (
+        <Button type="secondary" theme="outline" size="xs" htmlType="button" className="shrink-0" onClick={onRequest}>
+          {IPV4_COPY.requestAction}
+        </Button>
+      )}
     </div>
   );
 }

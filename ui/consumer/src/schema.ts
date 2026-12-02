@@ -417,6 +417,8 @@ export const networkLoadBalancerResourceSchema = z.object({
   addressNames: z.array(z.string()).optional(),
   /** spec.exposure.addresses[].families, keyed by address name. */
   addressFamilies: z.record(z.string(), z.array(z.enum(['IPv4', 'IPv6']))).optional(),
+  /** Address requests more than one spec.listeners entry references, counting listeners the portal skips. */
+  sharedAddressNames: z.array(z.string()).optional(),
   endpoints: z.array(networkLoadBalancerEndpointSchema).default([]),
   readyStatus: z.enum(['True', 'False', 'Unknown']),
   readyReason: z.string().optional(),

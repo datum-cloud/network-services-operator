@@ -1,5 +1,6 @@
 import {
   ipv4Locations,
+  listenerSharesAddress,
   listenerFamilies,
   listenerHasIpv4,
   planDeleteListener,
@@ -9,6 +10,7 @@ import {
   toEditListenerPatch,
   toRouteBackendPatch,
 } from './nlb-listener-changes';
+import { IPV4_COPY } from '../lib/ipv4-quota';
 import type { NetworkLoadBalancer, NetworkLoadBalancerRoute } from '../schema';
 import { describe, expect, it } from 'vitest';
 
@@ -184,6 +186,17 @@ describe('address families', () => {
       { op: 'test', path: '/spec/exposure/addresses/2/families', value: ['IPv6', 'IPv4'] },
       { op: 'replace', path: '/spec/exposure/addresses/2/families', value: ['IPv6'] },
     ]);
+  });
+
+  it('refuses to change families on an address other listeners share', () => {
+    const shared = { ...nlb, sharedAddressNames: ['udp-7777'] };
+    expect(listenerSharesAddress(shared, udp)).toBe(true);
+    expect(listenerSharesAddress(shared, tcp)).toBe(false);
+    expect(() => toAddressFamiliesPatch(shared, udp, true)).toThrow(IPV4_COPY.sharedAddress);
+    expect(() => toAddressFamiliesPatch({ ...dual, sharedAddressNames: ['udp-7777'] }, udp, false)).toThrow(
+      IPV4_COPY.sharedAddress
+    );
+    expect(toAddressFamiliesPatch(shared, udp, false)).toEqual([]);
   });
 
   it('patches nothing when the families don’t change or the address is unknown', () => {

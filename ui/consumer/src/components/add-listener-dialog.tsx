@@ -22,6 +22,7 @@ import {
   isConflict,
   LISTENER_CHANGED_COPY,
   listenerHasIpv4,
+  listenerSharesAddress,
   routeOnlyServes,
   toAddressFamiliesPatch,
   toEditListenerPatch,
@@ -35,7 +36,7 @@ import {
   PLUGIN_ID,
   useNetworkServices,
 } from '../lib/api';
-import { releaseIpv4Message, useIpv4Availability, useRequestIpv4 } from '../lib/ipv4-quota';
+import { IPV4_COPY, releaseIpv4Message, useIpv4Availability, useRequestIpv4 } from '../lib/ipv4-quota';
 import type { NetworkLoadBalancer, NetworkService } from '../schema';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Form, useWatch } from '@datum-cloud/datum-ui/form';
@@ -106,6 +107,7 @@ export function AddListenerDialog({
   const keepOpen = useRef(false);
   const requestIpv4 = useRequestIpv4();
   const hasIpv4 = editing ? listenerHasIpv4(nlb, editing.listener) : false;
+  const sharesAddress = editing ? listenerSharesAddress(nlb, editing.listener) : false;
 
   const refresh = () => {
     void queryClient.invalidateQueries({
@@ -151,6 +153,9 @@ export function AddListenerDialog({
       });
     }
     const ipv4 = !!values.ipv4;
+    if (!added && ipv4 !== hasIpv4 && sharesAddress) {
+      return fail({ fields: {}, general: IPV4_COPY.sharedAddress });
+    }
     if (!added && hasIpv4 && !ipv4 && !releaseConfirmed.current) {
       setConfirmRelease(true);
       keepOpen.current = true;
@@ -358,6 +363,7 @@ export function AddListenerDialog({
                 services={services}
                 nlbName={nlb.name}
                 hasIpv4={hasIpv4}
+                locked={sharesAddress}
                 resetKey={ipv4ResetKey}
               />
             )}
@@ -394,11 +400,13 @@ function ListenerIpFamilyField({
   services,
   nlbName,
   hasIpv4,
+  locked,
   resetKey,
 }: {
   services: NetworkService[];
   nlbName: string;
   hasIpv4: boolean;
+  locked: boolean;
   resetKey: number;
 }) {
   const availability = useIpv4Availability();
@@ -411,6 +419,7 @@ function ListenerIpFamilyField({
       onRequest={() => requestIpv4(nlbName)}
       locations={service?.summary.locations}
       hasIpv4={hasIpv4}
+      locked={locked}
       resetKey={resetKey}
     />
   );

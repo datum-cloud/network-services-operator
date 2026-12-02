@@ -555,6 +555,41 @@ describe('AddListenerDialog editing', () => {
     );
   });
 
+  describe('a listener sharing its address with another listener', () => {
+    const shared: NetworkLoadBalancer = {
+      ...withUdp,
+      listeners: [...withUdp.listeners, { name: 'udp-7778', protocol: 'UDP', port: 7778, addressRef: 'udp-7777' }],
+      sharedAddressNames: ['udp-7777'],
+    };
+
+    it('locks both address cards and explains why, without offering a request', () => {
+      renderEdit(row(), shared);
+      expect(dualStackRadio()).toBeDisabled();
+      expect(ipv6OnlyRadio()).toBeDisabled();
+      expect(ipv6OnlyRadio()).toBeChecked();
+      expect(screen.getByText(IPV4_COPY.sharedAddress)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: IPV4_COPY.requestAction })).not.toBeInTheDocument();
+    });
+
+    it(
+      'keeps a shared address’s IPv4 and still saves the backend change',
+      async () => {
+        const fetchMock = vi.fn().mockResolvedValue(ok());
+        globalThis.fetch = fetchMock as unknown as typeof fetch;
+        renderEdit(row(), { ...shared, addressFamilies: { 'tcp-80': ['IPv6'], 'udp-7777': ['IPv6', 'IPv4'] } });
+
+        expect(dualStackRadio()).toBeChecked();
+        expect(dualStackRadio()).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/networkloadbalancerroutes\/edge-nlb-udp-7777$/);
+        expect(screen.queryByRole('button', { name: 'Release IPv4 and save' })).not.toBeInTheDocument();
+      },
+      SELECT_TEST_TIMEOUT
+    );
+  });
+
   it('keeps an existing IPv4 address checked and changeable when the project has none left', () => {
     renderEdit(row(), withUdpIpv4, IPV4_VERDICTS.usedUp);
     expect(dualStackRadio()).toBeChecked();

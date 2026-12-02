@@ -654,6 +654,19 @@ describe('toNetworkLoadBalancer', () => {
     expect(nlb.networkName).toBeUndefined();
   });
 
+  it('marks address requests that more than one listener uses, including ones it drops', () => {
+    const nlb = toNetworkLoadBalancer({
+      spec: {
+        listeners: [
+          { name: 'odd', protocol: 'SCTP', port: 9, addressRefs: ['shared'] },
+          { name: 'dns', protocol: 'UDP', port: 53, addressRefs: ['shared'] },
+          { name: 'web', protocol: 'TCP', port: 443, addressRefs: ['own'] },
+        ],
+      },
+    });
+    expect(nlb.sharedAddressNames).toEqual(['shared']);
+  });
+
   it('drops listeners with a protocol it does not know', () => {
     const nlb = toNetworkLoadBalancer({
       spec: { listeners: [{ name: 'odd', protocol: 'SCTP', port: 9 }, { name: 'dns', protocol: 'UDP', port: 53 }] },

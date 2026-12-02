@@ -23,6 +23,7 @@ export interface Ipv4Availability {
 export const IPV4_COPY = {
   paidAddOn: 'Public IPv4 is a paid add-on.',
   requestAction: 'Request IPv4 address',
+  sharedAddress: 'This listener shares its address with other listeners, so IPv4 can’t be changed here.',
   noAllocation: 'Want IPv4 as well? Request an address and we’ll set it up for this project.',
   usedUp: 'This project can’t add another IPv4 address right now. To add IPv4 here, request another address.',
   sectionLabel: 'Public addresses',

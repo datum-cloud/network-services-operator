@@ -449,6 +449,14 @@ export interface RawNetworkLoadBalancerList {
 
 const NLB_PROTOCOLS: readonly NlbProtocol[] = ['TCP', 'UDP', 'TLS'];
 
+function sharedAddressNames(listeners: RawNetworkLoadBalancerListener[] | undefined): string[] {
+  const counts = new Map<string, number>();
+  for (const ref of (listeners ?? []).flatMap((l) => l.addressRefs ?? [])) {
+    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count > 1).map(([name]) => name);
+}
+
 function toNetworkLoadBalancerListeners(
   listeners: RawNetworkLoadBalancerListener[] | undefined
 ): NetworkLoadBalancerListener[] {
@@ -478,6 +486,7 @@ export function toNetworkLoadBalancer(raw: RawNetworkLoadBalancer): NetworkLoadB
     createdAt: raw.metadata?.creationTimestamp ? new Date(raw.metadata.creationTimestamp) : new Date(),
     networkName: raw.spec?.networkRef?.name,
     listeners: toNetworkLoadBalancerListeners(raw.spec?.listeners),
+    sharedAddressNames: sharedAddressNames(raw.spec?.listeners),
     addressNames: (raw.spec?.exposure?.addresses ?? []).map((a) => a.name ?? ''),
     addressFamilies: Object.fromEntries(
       (raw.spec?.exposure?.addresses ?? []).map((a) => [

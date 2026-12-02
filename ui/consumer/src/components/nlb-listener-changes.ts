@@ -1,4 +1,5 @@
 import { ipFamilies, type IpFamily, SERVING_PORT, type NlbListenerValues } from './nlb-create-form';
+import { IPV4_COPY } from '../lib/ipv4-quota';
 import type {
   NetworkLoadBalancer,
   NetworkLoadBalancerListener,
@@ -152,6 +153,13 @@ export function listenerHasIpv4(
   return listenerFamilies(nlb, listener).includes('IPv4');
 }
 
+export function listenerSharesAddress(
+  nlb: NetworkLoadBalancer,
+  listener: NetworkLoadBalancerListener
+): boolean {
+  return !!listener.addressRef && (nlb.sharedAddressNames ?? []).includes(listener.addressRef);
+}
+
 export function ipv4Locations(
   nlb: NetworkLoadBalancer,
   listener: NetworkLoadBalancerListener
@@ -172,6 +180,7 @@ export function toAddressFamiliesPatch(
 ): object[] {
   const current = listenerFamilies(nlb, listener);
   if (current.includes('IPv4') === ipv4) return [];
+  if (listenerSharesAddress(nlb, listener)) throw new Error(IPV4_COPY.sharedAddress);
   const address = listener.addressRef;
   const index = address ? (nlb.addressNames ?? []).indexOf(address) : -1;
   if (!address || index < 0) return [];

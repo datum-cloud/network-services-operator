@@ -2036,7 +2036,13 @@ type HTTPProxyConfig struct {
 	// +default=5
 	MaxConcurrentReconciles int `json:"maxConcurrentReconciles,omitempty"`
 
-	RecentUnprogrammedWindow metav1.Duration `json:"recentUnprogrammedWindow,omitempty"`
+	// RecentUnprogrammedWindow is how long after an HTTPProxy stops being
+	// Programmed it still counts in the recent unprogrammed metrics. A proxy
+	// that stays unprogrammed longer drops out of those series and remains in
+	// the all-time unprogrammed series.
+	//
+	// +default="24h"
+	RecentUnprogrammedWindow *metav1.Duration `json:"recentUnprogrammedWindow"`
 }
 
 // +k8s:deepcopy-gen=true

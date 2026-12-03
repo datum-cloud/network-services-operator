@@ -54,8 +54,6 @@ const (
 
 	httpProxyDefaultProgrammedMessage = "The HTTPProxy has not been programmed"
 	httpProxyFleetListTimeout         = 5 * time.Second
-
-	defaultHTTPProxyRecentUnprogrammedWindow = 24 * time.Hour
 )
 
 var (
@@ -348,14 +346,10 @@ func newHTTPProxyFleetCollector(now func() time.Time) *httpProxyFleetCollector {
 			[]string{metricLabelReason}, nil,
 		),
 	}
-	c.recentWindow.Store(int64(defaultHTTPProxyRecentUnprogrammedWindow))
 	return c
 }
 
 func (c *httpProxyFleetCollector) setRecentWindow(window time.Duration) {
-	if window <= 0 {
-		window = defaultHTTPProxyRecentUnprogrammedWindow
-	}
 	c.recentWindow.Store(int64(window))
 }
 

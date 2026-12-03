@@ -398,6 +398,7 @@ func TestHTTPProxyFleetCollector(t *testing.T) {
 	).Build()
 
 	c := newHTTPProxyFleetCollector(func() time.Time { return now })
+	c.setRecentWindow(24 * time.Hour)
 
 	assert.Equal(t, 0, testutil.CollectAndCount(c), "reports nothing before the manager starts it")
 
@@ -445,7 +446,6 @@ nso_httpproxy_recent_unprogrammed{reason="Pending"} 1
 `
 	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(narrowed),
 		"nso_httpproxy_recent_unprogrammed", "nso_httpproxy_oldest_recent_unprogrammed_seconds"))
-	c.setRecentWindow(0)
 
 	disengage()
 	require.Eventually(t, func() bool {

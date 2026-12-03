@@ -829,3 +829,18 @@ func TestNetworkPresenceRejectsANegativeResync(t *testing.T) {
 		t.Fatal("a negative resyncPeriod must be rejected")
 	}
 }
+
+func TestSetObjectDefaults_HTTPProxyRecentUnprogrammedWindow(t *testing.T) {
+	cfg := &NetworkServicesOperator{}
+	SetObjectDefaults_NetworkServicesOperator(cfg)
+	if cfg.HTTPProxy.RecentUnprogrammedWindow == nil || cfg.HTTPProxy.RecentUnprogrammedWindow.Duration != 24*time.Hour {
+		t.Fatalf("unexpected recent unprogrammed window default: %v", cfg.HTTPProxy.RecentUnprogrammedWindow)
+	}
+
+	override := &NetworkServicesOperator{}
+	override.HTTPProxy.RecentUnprogrammedWindow = &metav1.Duration{Duration: time.Hour}
+	SetObjectDefaults_NetworkServicesOperator(override)
+	if override.HTTPProxy.RecentUnprogrammedWindow.Duration != time.Hour {
+		t.Fatalf("explicit window overwritten: %v", override.HTTPProxy.RecentUnprogrammedWindow)
+	}
+}

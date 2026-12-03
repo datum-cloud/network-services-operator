@@ -308,6 +308,11 @@ func SetObjectDefaults_NetworkServicesOperator(in *NetworkServicesOperator) {
 	if in.HTTPProxy.MaxConcurrentReconciles == 0 {
 		in.HTTPProxy.MaxConcurrentReconciles = 5
 	}
+	if in.HTTPProxy.RecentUnprogrammedWindow == nil {
+		if err := json.Unmarshal([]byte(`"24h"`), &in.HTTPProxy.RecentUnprogrammedWindow); err != nil {
+			panic(err)
+		}
+	}
 	if in.Connector.LeaseDurationSeconds == 0 {
 		in.Connector.LeaseDurationSeconds = 30
 	}

@@ -113,7 +113,7 @@ func (o *backendAddressObserver) lookup(ctx context.Context, host string) (nonPu
 			continue
 		}
 		addr = addr.Unmap()
-		if r, refused := addressrange.RefusedAtEdge(addr); refused {
+		if r, refused := addressrange.Refused(addr); refused {
 			return nonPublicAnswer{addr: addr, addrRange: r}, true, nil
 		}
 	}

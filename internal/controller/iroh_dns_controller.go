@@ -435,7 +435,7 @@ func publicIrohAddresses(addrs []networkingv1alpha1.PublicKeyConnectorAddress) [
 		if err != nil {
 			return true
 		}
-		_, refused := addressrange.RefusedAtEdge(addr)
+		_, refused := addressrange.Refused(addr)
 		return refused
 	})
 }

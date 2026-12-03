@@ -35,11 +35,11 @@ func refuseNonPublicAddress(_, address string, _ syscall.RawConn) error {
 		return fmt.Errorf("parsing dial address %q: %w", address, err)
 	}
 	addr := ap.Addr().WithZone("")
-	if r, ok := addressrange.RefusedAtEdge(addr); ok {
+	if r, ok := addressrange.Refused(addr); ok {
 		return &nonPublicAddressError{addr: addr, r: r}
 	}
 	if addr.Is4In6() {
-		if r, ok := addressrange.RefusedAtEdge(addr.Unmap()); ok {
+		if r, ok := addressrange.Refused(addr.Unmap()); ok {
 			return &nonPublicAddressError{addr: addr, r: r}
 		}
 	}

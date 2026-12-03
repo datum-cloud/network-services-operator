@@ -393,6 +393,7 @@ func TestHTTPProxyFleetCollector(t *testing.T) {
 		mk("ok", cond(metav1.ConditionTrue, "Programmed", time.Hour)),
 		mk("stuck", cond(metav1.ConditionFalse, "Pending", 90*time.Minute)),
 		mk("new", cond(metav1.ConditionFalse, "Pending", 2*time.Minute)),
+		mk("abandoned", cond(metav1.ConditionFalse, "Pending", 72*time.Hour)),
 		mk("conflict", cond(metav1.ConditionFalse, "Conflict", 10*time.Minute)),
 	).Build()
 
@@ -411,17 +412,40 @@ func TestHTTPProxyFleetCollector(t *testing.T) {
 	expected := `
 # HELP nso_httpproxies HTTPProxies in project control planes reconciled by this replica, excluding those being deleted.
 # TYPE nso_httpproxies gauge
-nso_httpproxies 4
+nso_httpproxies 5
 # HELP nso_httpproxy_oldest_unprogrammed_seconds Seconds the longest-unprogrammed HTTPProxy has been not Programmed, by Programmed condition reason.
 # TYPE nso_httpproxy_oldest_unprogrammed_seconds gauge
 nso_httpproxy_oldest_unprogrammed_seconds{reason="Conflict"} 600
-nso_httpproxy_oldest_unprogrammed_seconds{reason="Pending"} 5400
+nso_httpproxy_oldest_unprogrammed_seconds{reason="Pending"} 259200
+# HELP nso_httpproxy_oldest_recent_unprogrammed_seconds Seconds the longest-unprogrammed HTTPProxy within the recent window has been not Programmed, by Programmed condition reason.
+# TYPE nso_httpproxy_oldest_recent_unprogrammed_seconds gauge
+nso_httpproxy_oldest_recent_unprogrammed_seconds{reason="Conflict"} 600
+nso_httpproxy_oldest_recent_unprogrammed_seconds{reason="Pending"} 5400
+# HELP nso_httpproxy_recent_unprogrammed HTTPProxies not Programmed at their current generation that became so within the recent window, by Programmed condition reason.
+# TYPE nso_httpproxy_recent_unprogrammed gauge
+nso_httpproxy_recent_unprogrammed{reason="Conflict"} 1
+nso_httpproxy_recent_unprogrammed{reason="Pending"} 2
 # HELP nso_httpproxy_unprogrammed HTTPProxies not Programmed at their current generation, by Programmed condition reason.
 # TYPE nso_httpproxy_unprogrammed gauge
 nso_httpproxy_unprogrammed{reason="Conflict"} 1
-nso_httpproxy_unprogrammed{reason="Pending"} 2
+nso_httpproxy_unprogrammed{reason="Pending"} 3
 `
 	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(expected)))
+
+	c.setRecentWindow(30 * time.Minute)
+	narrowed := `
+# HELP nso_httpproxy_oldest_recent_unprogrammed_seconds Seconds the longest-unprogrammed HTTPProxy within the recent window has been not Programmed, by Programmed condition reason.
+# TYPE nso_httpproxy_oldest_recent_unprogrammed_seconds gauge
+nso_httpproxy_oldest_recent_unprogrammed_seconds{reason="Conflict"} 600
+nso_httpproxy_oldest_recent_unprogrammed_seconds{reason="Pending"} 120
+# HELP nso_httpproxy_recent_unprogrammed HTTPProxies not Programmed at their current generation that became so within the recent window, by Programmed condition reason.
+# TYPE nso_httpproxy_recent_unprogrammed gauge
+nso_httpproxy_recent_unprogrammed{reason="Conflict"} 1
+nso_httpproxy_recent_unprogrammed{reason="Pending"} 1
+`
+	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(narrowed),
+		"nso_httpproxy_recent_unprogrammed", "nso_httpproxy_oldest_recent_unprogrammed_seconds"))
+	c.setRecentWindow(0)
 
 	disengage()
 	require.Eventually(t, func() bool {
@@ -437,6 +461,12 @@ nso_httpproxies 0
 # HELP nso_httpproxy_oldest_unprogrammed_seconds Seconds the longest-unprogrammed HTTPProxy has been not Programmed, by Programmed condition reason.
 # TYPE nso_httpproxy_oldest_unprogrammed_seconds gauge
 nso_httpproxy_oldest_unprogrammed_seconds{reason="Pending"} 0
+# HELP nso_httpproxy_oldest_recent_unprogrammed_seconds Seconds the longest-unprogrammed HTTPProxy within the recent window has been not Programmed, by Programmed condition reason.
+# TYPE nso_httpproxy_oldest_recent_unprogrammed_seconds gauge
+nso_httpproxy_oldest_recent_unprogrammed_seconds{reason="Pending"} 0
+# HELP nso_httpproxy_recent_unprogrammed HTTPProxies not Programmed at their current generation that became so within the recent window, by Programmed condition reason.
+# TYPE nso_httpproxy_recent_unprogrammed gauge
+nso_httpproxy_recent_unprogrammed{reason="Pending"} 0
 # HELP nso_httpproxy_unprogrammed HTTPProxies not Programmed at their current generation, by Programmed condition reason.
 # TYPE nso_httpproxy_unprogrammed gauge
 nso_httpproxy_unprogrammed{reason="Pending"} 0

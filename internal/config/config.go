@@ -2035,6 +2035,8 @@ type HTTPProxyConfig struct {
 	//
 	// +default=5
 	MaxConcurrentReconciles int `json:"maxConcurrentReconciles,omitempty"`
+
+	RecentUnprogrammedWindow metav1.Duration `json:"recentUnprogrammedWindow,omitempty"`
 }
 
 // +k8s:deepcopy-gen=true

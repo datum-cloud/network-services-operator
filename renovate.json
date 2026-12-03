@@ -40,6 +40,24 @@
         "helm"
       ],
       "allowedVersions": "<4.0.0"
+    },
+    {
+      "description": "The e2e environment runs the Envoy Gateway version production runs, pinned in the Taskfile, the downstream kustomizations and the Taskfile's chart directory name. Move all of them in one pull request, so a chart bump never lands without the pin that the e2e tasks read. The upstream-cluster chart in config/tools/envoy-gateway keeps its own pull request.",
+      "matchDepNames": ["gateway-helm"],
+      "matchFileNames": [
+        "Taskfile.test-infra.yml",
+        "config/e2e-downstream/eg-downstream/kustomization.yaml",
+        "config/tools/envoy-gateway-downstream/kustomization.yaml"
+      ],
+      "groupName": "Envoy Gateway e2e",
+      "groupSlug": "envoy-gateway-e2e"
+    },
+    {
+      "description": "A new Envoy Gateway minor or major moves the e2e environment away from production, so it waits for approval on the dashboard like any other minor.",
+      "matchDepNames": ["gateway-helm"],
+      "matchUpdateTypes": ["minor", "major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
     }
   ]
 }

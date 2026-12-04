@@ -2194,6 +2194,16 @@ func (c *NetworkServicesOperator) Validate() error {
 	if err := c.DownstreamResourceManagement.validate(); err != nil {
 		return fmt.Errorf("downstreamResourceManagement: %w", err)
 	}
+	if err := c.HTTPProxy.validate(); err != nil {
+		return fmt.Errorf("httpProxy: %w", err)
+	}
+	return nil
+}
+
+func (c *HTTPProxyConfig) validate() error {
+	if c.RecentUnprogrammedWindow != nil && c.RecentUnprogrammedWindow.Duration <= 0 {
+		return fmt.Errorf("recentUnprogrammedWindow must be positive, got %s", c.RecentUnprogrammedWindow.Duration)
+	}
 	return nil
 }
 

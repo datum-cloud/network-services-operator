@@ -844,3 +844,24 @@ func TestSetObjectDefaults_HTTPProxyRecentUnprogrammedWindow(t *testing.T) {
 		t.Fatalf("explicit window overwritten: %v", override.HTTPProxy.RecentUnprogrammedWindow)
 	}
 }
+
+func TestNetworkServicesOperator_ValidateRecentUnprogrammedWindow(t *testing.T) {
+	for _, window := range []time.Duration{-time.Second, 0} {
+		cfg := &NetworkServicesOperator{}
+		SetObjectDefaults_NetworkServicesOperator(cfg)
+		cfg.HTTPProxy.RecentUnprogrammedWindow = &metav1.Duration{Duration: window}
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "httpProxy: recentUnprogrammedWindow must be positive") {
+			t.Fatalf("window %s: expected a recentUnprogrammedWindow error, got %v", window, err)
+		}
+	}
+
+	for _, window := range []*metav1.Duration{nil, {Duration: time.Hour}} {
+		cfg := &NetworkServicesOperator{}
+		SetObjectDefaults_NetworkServicesOperator(cfg)
+		cfg.HTTPProxy.RecentUnprogrammedWindow = window
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("window %v: expected nil, got %v", window, err)
+		}
+	}
+}

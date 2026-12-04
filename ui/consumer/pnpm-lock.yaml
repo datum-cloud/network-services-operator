@@ -183,7 +183,7 @@ settings:
 
 overrides:
   '@module-federation/dts-plugin>adm-zip': 0.6.1
-  '@module-federation/dts-plugin>undici': 7.30.2
+  '@module-federation/dts-plugin>undici': 7.30.3
   ws: 8.23.1
 
 importers:
@@ -2523,6 +2523,10 @@ packages:
     resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
 
+  undici@7.30.3:
+    resolution: {integrity: sha512-Zlb+QdzEW3+j3Yt5GyAycC7nFHhrGQaZhK0C65WWslTvEh11sN3G5EkBkboFt+dcNZEGSFuK3XoDSq6YqmXo5Q==}
+    engines: {node: '>=20.18.1'}
+
   undici@8.12.3:
     resolution: {integrity: sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw==}
     engines: {node: '>=22.19.0'}
@@ -3115,7 +3119,7 @@ snapshots:
       adm-zip: 0.6.1
       isomorphic-ws: 5.0.0(ws@8.23.1)
       typescript: 7.0.2
-      undici: 7.30.2
+      undici: 7.30.3
       ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
@@ -4733,6 +4737,8 @@ snapshots:
   undici-types@8.9.0: {}
 
   undici@7.30.2: {}
+
+  undici@7.30.3: {}
 
   undici@8.12.3: {}
 

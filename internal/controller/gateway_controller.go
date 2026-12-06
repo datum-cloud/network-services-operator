@@ -2029,12 +2029,13 @@ func (r *GatewayReconciler) finalizeGateway(
 		ObjectMeta: downstreamGatewayObjectMeta,
 	}
 
-	if err := downstreamClient.Get(ctx, client.ObjectKeyFromObject(downstreamGateway), downstreamGateway); err != nil {
-		if apierrors.IsNotFound(err) {
+	downstreamGatewayExists := true
+	if err := r.DownstreamCluster.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(downstreamGateway), downstreamGateway); err != nil {
+		if !apierrors.IsNotFound(err) {
+			result.Err = err
 			return result
 		}
-		result.Err = err
-		return result
+		downstreamGatewayExists = false
 	}
 
 	// Detach HTTPRoutes from the upstream gateway
@@ -2044,11 +2045,13 @@ func (r *GatewayReconciler) finalizeGateway(
 		return detachResult
 	}
 
-	// Detach HTTPRoutes from the downstream gateway
-	logger.Info("detaching httproutes from downstream gateway")
-	detachResult = r.detachHTTPRoutes(ctx, downstreamClient, downstreamGateway, true)
-	if detachResult.ShouldReturn() {
-		return detachResult
+	if downstreamGatewayExists {
+		// Detach HTTPRoutes from the downstream gateway
+		logger.Info("detaching httproutes from downstream gateway")
+		detachResult = r.detachHTTPRoutes(ctx, downstreamClient, downstreamGateway, true)
+		if detachResult.ShouldReturn() {
+			return detachResult
+		}
 	}
 
 	logger.Info("deleting anchor for upstream gateway")
@@ -2069,14 +2072,14 @@ func (r *GatewayReconciler) finalizeGateway(
 	}
 
 	var hostnameConfigMapList corev1.ConfigMapList
-	if err := downstreamClusterClient.List(ctx, &hostnameConfigMapList, listOpts...); err != nil {
+	if err := r.DownstreamCluster.GetAPIReader().List(ctx, &hostnameConfigMapList, listOpts...); err != nil {
 		result.Err = err
 		return result
 	}
 
 	if len(hostnameConfigMapList.Items) > 0 {
 		for _, configMap := range hostnameConfigMapList.Items {
-			if err := downstreamClusterClient.Delete(ctx, &configMap); err != nil {
+			if err := downstreamClusterClient.Delete(ctx, &configMap); err != nil && !apierrors.IsNotFound(err) {
 				result.Err = fmt.Errorf("failed to delete hostname claim configmap: %w", err)
 				return result
 			}

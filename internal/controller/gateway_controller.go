@@ -2040,7 +2040,7 @@ func (r *GatewayReconciler) finalizeGateway(
 
 	// Detach HTTPRoutes from the upstream gateway
 	logger.Info("detaching httproutes from upstream gateway")
-	detachResult := r.detachHTTPRoutes(ctx, upstreamClient, upstreamGateway, false)
+	detachResult := r.detachHTTPRoutes(ctx, upstreamClient, upstreamClient, upstreamGateway, false)
 	if detachResult.ShouldReturn() {
 		return detachResult
 	}
@@ -2048,7 +2048,7 @@ func (r *GatewayReconciler) finalizeGateway(
 	if downstreamGatewayExists {
 		// Detach HTTPRoutes from the downstream gateway
 		logger.Info("detaching httproutes from downstream gateway")
-		detachResult = r.detachHTTPRoutes(ctx, downstreamClient, downstreamGateway, true)
+		detachResult = r.detachHTTPRoutes(ctx, r.DownstreamCluster.GetAPIReader(), downstreamClient, downstreamGateway, true)
 		if detachResult.ShouldReturn() {
 			return detachResult
 		}
@@ -2141,6 +2141,7 @@ func (r *GatewayReconciler) cleanupDNSRecordSets(
 // as this function is used against both the upstream and downstream resources.
 func (r *GatewayReconciler) detachHTTPRoutes(
 	ctx context.Context,
+	routeReader client.Reader,
 	gatewayClient client.Client,
 	gateway *gatewayv1.Gateway,
 	deleteWhenNoParents bool,
@@ -2148,7 +2149,7 @@ func (r *GatewayReconciler) detachHTTPRoutes(
 	logger := log.FromContext(ctx)
 
 	var httpRoutes gatewayv1.HTTPRouteList
-	if err := gatewayClient.List(ctx, &httpRoutes, client.InNamespace(gateway.Namespace)); err != nil {
+	if err := routeReader.List(ctx, &httpRoutes, client.InNamespace(gateway.Namespace)); err != nil {
 		result.Err = err
 		return result
 	}
@@ -2177,7 +2178,7 @@ func (r *GatewayReconciler) detachHTTPRoutes(
 
 		if len(remainingRefs) == 0 && deleteWhenNoParents {
 			logger.Info("deleting httproute due to no parents", jsonKeyName, route.Name)
-			if err := gatewayClient.Delete(ctx, &route); err != nil {
+			if err := gatewayClient.Delete(ctx, &route); err != nil && !apierrors.IsNotFound(err) {
 				result.Err = err
 				return result
 			}

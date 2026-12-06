@@ -80,8 +80,15 @@ func TestFinalizeGatewayDeletesDownstreamObjectsMissingFromCache(t *testing.T) {
 		},
 	}}
 
+	downstreamRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: downstreamNamespace, Name: "route"},
+		Spec: gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{{Name: gatewayName}},
+		}},
+	}
+
 	upstreamClient := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(upstreamNS, upstreamGateway).Build()
-	downstreamStore := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(anchor, downstreamGateway, hostnameClaim).Build()
+	downstreamStore := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(anchor, downstreamGateway, hostnameClaim, downstreamRoute).Build()
 	staleCache := staleCacheClient(downstreamStore)
 
 	reconciler := &GatewayReconciler{
@@ -106,6 +113,9 @@ func TestFinalizeGatewayDeletesDownstreamObjectsMissingFromCache(t *testing.T) {
 
 	err = downstreamStore.Get(ctx, client.ObjectKeyFromObject(hostnameClaim), &corev1.ConfigMap{})
 	assert.True(t, apierrors.IsNotFound(err), "hostname claim must be deleted even when the cache cannot see it; got %v", err)
+
+	err = downstreamStore.Get(ctx, client.ObjectKeyFromObject(downstreamRoute), &gatewayv1.HTTPRoute{})
+	assert.True(t, apierrors.IsNotFound(err), "route attached only to the deleted gateway must be deleted even when the cache cannot see it; got %v", err)
 }
 
 func TestFinalizeGatewayDeletesAnchorWhenDownstreamGatewayIsGone(t *testing.T) {

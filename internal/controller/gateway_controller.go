@@ -2664,18 +2664,6 @@ func (r *GatewayReconciler) programDownstreamHTTPRoute(
 	}
 
 	// Update the upstream route's parent status information
-	parentStatusIndex, intendedParentRef := ownParentStatusIndex(&upstreamRoute, upstreamGateway, upstreamGatewayClassControllerName)
-	var parentStatus *gatewayv1.RouteParentStatus
-	insertParentStatus := parentStatusIndex < 0
-	if insertParentStatus {
-		parentStatus = &gatewayv1.RouteParentStatus{
-			ControllerName: gatewayv1.GatewayController(upstreamGatewayClassControllerName),
-			ParentRef:      intendedParentRef,
-		}
-	} else {
-		parentStatus = &upstreamRoute.Status.Parents[parentStatusIndex]
-	}
-
 	// Get the status of this parent from the downstream route
 	var downstreamParentStatus *gatewayv1.RouteParentStatus
 	for _, parent := range downstreamRoute.Status.Parents {
@@ -2687,82 +2675,101 @@ func (r *GatewayReconciler) programDownstreamHTTPRoute(
 
 	var downstreamResolvedRefs *metav1.Condition
 	if downstreamParentStatus != nil {
-		if c := apimeta.FindStatusCondition(downstreamParentStatus.Conditions, string(gatewayv1.RouteConditionAccepted)); c != nil {
-			message := "Route has not been accepted"
-			if c.Status == metav1.ConditionTrue {
-				message = "Route is accepted"
-			}
-
-			apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
-				Message:            message,
-				Type:               string(gatewayv1.RouteConditionAccepted),
-				Reason:             c.Reason,
-				Status:             c.Status,
-				ObservedGeneration: upstreamRoute.Generation,
-			})
-		}
-
 		downstreamResolvedRefs = apimeta.FindStatusCondition(downstreamParentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
 	} else {
 		logger.Info("did not find downstream parent status for gateway")
 	}
 
-	switch {
-	case len(unresolved.refused) > 0 && !unresolved.otherRefused:
-		apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
-			Message:            nonPublicBackendAddressMessage(unresolved.nonPublic, unresolved.refusedSlices),
-			Type:               string(gatewayv1.RouteConditionResolvedRefs),
-			Reason:             string(gatewayv1.RouteReasonRefNotPermitted),
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: upstreamRoute.Generation,
-		})
-	case len(unresolved.refused) > 0:
-		apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
-			Message:            fmt.Sprintf("EndpointSlice refused: %s", strings.Join(unresolved.refused, "; ")),
-			Type:               string(gatewayv1.RouteConditionResolvedRefs),
-			Reason:             string(gatewayv1.RouteReasonRefNotPermitted),
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: upstreamRoute.Generation,
-		})
-	case len(unresolved.missing) > 0:
-		apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
-			Message:            fmt.Sprintf("EndpointSlice not found: %s", strings.Join(unresolved.missing, ", ")),
-			Type:               string(gatewayv1.RouteConditionResolvedRefs),
-			Reason:             string(gatewayv1.RouteReasonBackendNotFound),
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: upstreamRoute.Generation,
-		})
-	case downstreamResolvedRefs != nil:
-		message := "Object references for the Route have not been resolved"
-		if downstreamResolvedRefs.Status == metav1.ConditionTrue {
-			message = "Resolved all the Object references for the Route"
+	statusChanged := false
+	for _, intendedParentRef := range ownParentRefs(&upstreamRoute, upstreamGateway) {
+		parentStatusIndex := ownParentStatusIndex(&upstreamRoute, intendedParentRef, upstreamGatewayClassControllerName)
+		var parentStatus *gatewayv1.RouteParentStatus
+		insertParentStatus := parentStatusIndex < 0
+		if insertParentStatus {
+			parentStatus = &gatewayv1.RouteParentStatus{
+				ControllerName: gatewayv1.GatewayController(upstreamGatewayClassControllerName),
+				ParentRef:      intendedParentRef,
+			}
+		} else {
+			parentStatus = &upstreamRoute.Status.Parents[parentStatusIndex]
 		}
 
-		apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
-			Message:            message,
-			Type:               string(gatewayv1.RouteConditionResolvedRefs),
-			Reason:             downstreamResolvedRefs.Reason,
-			Status:             downstreamResolvedRefs.Status,
-			ObservedGeneration: upstreamRoute.Generation,
-		})
-	default:
-		if c := apimeta.FindStatusCondition(parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs)); c != nil &&
-			(c.Reason == string(gatewayv1.RouteReasonBackendNotFound) || c.Reason == string(gatewayv1.RouteReasonRefNotPermitted) ||
-				c.Reason == routeReasonBackendHostnameMissing || c.Reason == routeReasonPortNotFound) {
-			apimeta.RemoveStatusCondition(&parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+		if downstreamParentStatus != nil {
+			if c := apimeta.FindStatusCondition(downstreamParentStatus.Conditions, string(gatewayv1.RouteConditionAccepted)); c != nil {
+				message := "Route has not been accepted"
+				if c.Status == metav1.ConditionTrue {
+					message = "Route is accepted"
+				}
+
+				apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
+					Message:            message,
+					Type:               string(gatewayv1.RouteConditionAccepted),
+					Reason:             c.Reason,
+					Status:             c.Status,
+					ObservedGeneration: upstreamRoute.Generation,
+				})
+			}
+		}
+
+		switch {
+		case len(unresolved.refused) > 0 && !unresolved.otherRefused:
+			apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
+				Message:            nonPublicBackendAddressMessage(unresolved.nonPublic, unresolved.refusedSlices),
+				Type:               string(gatewayv1.RouteConditionResolvedRefs),
+				Reason:             string(gatewayv1.RouteReasonRefNotPermitted),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: upstreamRoute.Generation,
+			})
+		case len(unresolved.refused) > 0:
+			apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
+				Message:            fmt.Sprintf("EndpointSlice refused: %s", strings.Join(unresolved.refused, "; ")),
+				Type:               string(gatewayv1.RouteConditionResolvedRefs),
+				Reason:             string(gatewayv1.RouteReasonRefNotPermitted),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: upstreamRoute.Generation,
+			})
+		case len(unresolved.missing) > 0:
+			apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
+				Message:            fmt.Sprintf("EndpointSlice not found: %s", strings.Join(unresolved.missing, ", ")),
+				Type:               string(gatewayv1.RouteConditionResolvedRefs),
+				Reason:             string(gatewayv1.RouteReasonBackendNotFound),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: upstreamRoute.Generation,
+			})
+		case downstreamResolvedRefs != nil:
+			message := "Object references for the Route have not been resolved"
+			if downstreamResolvedRefs.Status == metav1.ConditionTrue {
+				message = "Resolved all the Object references for the Route"
+			}
+
+			apimeta.SetStatusCondition(&parentStatus.Conditions, metav1.Condition{
+				Message:            message,
+				Type:               string(gatewayv1.RouteConditionResolvedRefs),
+				Reason:             downstreamResolvedRefs.Reason,
+				Status:             downstreamResolvedRefs.Status,
+				ObservedGeneration: upstreamRoute.Generation,
+			})
+		default:
+			if c := apimeta.FindStatusCondition(parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs)); c != nil &&
+				(c.Reason == string(gatewayv1.RouteReasonBackendNotFound) || c.Reason == string(gatewayv1.RouteReasonRefNotPermitted) ||
+					c.Reason == routeReasonBackendHostnameMissing || c.Reason == routeReasonPortNotFound) {
+				apimeta.RemoveStatusCondition(&parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+			}
+		}
+
+		switch {
+		case insertParentStatus && len(parentStatus.Conditions) > 0:
+			upstreamRoute.Status.Parents = append(upstreamRoute.Status.Parents, *parentStatus)
+		case !insertParentStatus && len(parentStatus.Conditions) == 0:
+			upstreamRoute.Status.Parents = slices.Delete(upstreamRoute.Status.Parents, parentStatusIndex, parentStatusIndex+1)
+			statusChanged = true
 		}
 	}
-
-	removedParentStatus := false
-	switch {
-	case insertParentStatus && len(parentStatus.Conditions) > 0:
-		upstreamRoute.Status.Parents = append(upstreamRoute.Status.Parents, *parentStatus)
-	case !insertParentStatus && len(parentStatus.Conditions) == 0:
-		upstreamRoute.Status.Parents = slices.Delete(upstreamRoute.Status.Parents, parentStatusIndex, parentStatusIndex+1)
-		removedParentStatus = true
+	if prunedOwnParentStatuses(&upstreamRoute, upstreamGateway, upstreamGatewayClassControllerName) {
+		statusChanged = true
 	}
 
-	if len(upstreamRoute.Status.Parents) > 0 || removedParentStatus {
+	if len(upstreamRoute.Status.Parents) > 0 || statusChanged {
 		result.AddStatusUpdate(upstreamClient, &upstreamRoute)
 	}
 
@@ -3066,20 +3073,24 @@ func parentRefIsGateway(ref gatewayv1.ParentReference, route *gatewayv1.HTTPRout
 		string(ptr.Deref(ref.Namespace, gatewayv1.Namespace(route.Namespace))) == gateway.Namespace
 }
 
-func matchingParentRef(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) gatewayv1.ParentReference {
+func ownParentRefs(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) []gatewayv1.ParentReference {
+	var refs []gatewayv1.ParentReference
 	for _, ref := range route.Spec.ParentRefs {
 		if parentRefIsGateway(ref, route, gateway) {
-			return gatewayv1.ParentReference{
+			refs = append(refs, gatewayv1.ParentReference{
 				Group:       ref.Group,
 				Kind:        ref.Kind,
 				Namespace:   ref.Namespace,
 				Name:        ref.Name,
 				SectionName: ref.SectionName,
 				Port:        ref.Port,
-			}
+			})
 		}
 	}
-	return gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}
+	if len(refs) == 0 {
+		refs = append(refs, gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)})
+	}
+	return refs
 }
 
 func parentRefsEqual(a, b gatewayv1.ParentReference, routeNamespace string) bool {
@@ -3091,15 +3102,31 @@ func parentRefsEqual(a, b gatewayv1.ParentReference, routeNamespace string) bool
 		ptr.Equal(a.Port, b.Port)
 }
 
-func ownParentStatusIndex(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway, controllerName string) (int, gatewayv1.ParentReference) {
-	intended := matchingParentRef(route, gateway)
+func ownParentStatusIndex(route *gatewayv1.HTTPRoute, intended gatewayv1.ParentReference, controllerName string) int {
 	for i, parent := range route.Status.Parents {
 		if parent.ControllerName == gatewayv1.GatewayController(controllerName) &&
 			parentRefsEqual(parent.ParentRef, intended, route.Namespace) {
-			return i, intended
+			return i
 		}
 	}
-	return -1, intended
+	return -1
+}
+
+func prunedOwnParentStatuses(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway, controllerName string) bool {
+	intended := ownParentRefs(route, gateway)
+	pruned := false
+	route.Status.Parents = slices.DeleteFunc(route.Status.Parents, func(parent gatewayv1.RouteParentStatus) bool {
+		if parent.ControllerName != gatewayv1.GatewayController(controllerName) ||
+			!parentRefIsGateway(parent.ParentRef, route, gateway) {
+			return false
+		}
+		stale := !slices.ContainsFunc(intended, func(ref gatewayv1.ParentReference) bool {
+			return parentRefsEqual(parent.ParentRef, ref, route.Namespace)
+		})
+		pruned = pruned || stale
+		return stale
+	})
+	return pruned
 }
 
 func reportRouteConfigError(
@@ -3117,20 +3144,28 @@ func reportRouteConfigError(
 		Message:            configErr.message,
 		ObservedGeneration: route.Generation,
 	}
-	index, intended := ownParentStatusIndex(route, upstreamGateway, controllerName)
-	if index >= 0 {
-		if !apimeta.SetStatusCondition(&route.Status.Parents[index].Conditions, condition) {
-			return
+	changed := false
+	for _, intended := range ownParentRefs(route, upstreamGateway) {
+		index := ownParentStatusIndex(route, intended, controllerName)
+		if index >= 0 {
+			if apimeta.SetStatusCondition(&route.Status.Parents[index].Conditions, condition) {
+				changed = true
+			}
+			continue
 		}
-		result.AddStatusUpdate(upstreamClient, route)
-		return
+		route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
+			ControllerName: gatewayv1.GatewayController(controllerName),
+			ParentRef:      intended,
+			Conditions:     []metav1.Condition{condition},
+		})
+		changed = true
 	}
-	route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
-		ControllerName: gatewayv1.GatewayController(controllerName),
-		ParentRef:      intended,
-		Conditions:     []metav1.Condition{condition},
-	})
-	result.AddStatusUpdate(upstreamClient, route)
+	if prunedOwnParentStatuses(route, upstreamGateway, controllerName) {
+		changed = true
+	}
+	if changed {
+		result.AddStatusUpdate(upstreamClient, route)
+	}
 }
 
 type unresolvedBackends struct {

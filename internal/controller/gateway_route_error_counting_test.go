@@ -273,26 +273,39 @@ func TestParentStatusMatchingNeedsTheSameControllerAndFullParentRef(t *testing.T
 	api := gatewayv1.SectionName("api")
 	specRef := gatewayv1.ParentReference{Name: "test", SectionName: &web, Port: ptr.To(gatewayv1.PortNumber(443))}
 
-	cases := map[string]gatewayv1.RouteParentStatus{
+	cases := map[string]struct {
+		existing gatewayv1.RouteParentStatus
+		kept     bool
+	}{
 		"same controller, different section": {
-			ControllerName: "controller",
-			ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &api, Port: ptr.To(gatewayv1.PortNumber(443))},
+			existing: gatewayv1.RouteParentStatus{
+				ControllerName: "controller",
+				ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &api, Port: ptr.To(gatewayv1.PortNumber(443))},
+			},
 		},
 		"same controller, different port": {
-			ControllerName: "controller",
-			ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &web, Port: ptr.To(gatewayv1.PortNumber(80))},
+			existing: gatewayv1.RouteParentStatus{
+				ControllerName: "controller",
+				ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &web, Port: ptr.To(gatewayv1.PortNumber(80))},
+			},
 		},
 		"same controller, no section or port": {
-			ControllerName: "controller",
-			ParentRef:      gatewayv1.ParentReference{Name: "test"},
+			existing: gatewayv1.RouteParentStatus{
+				ControllerName: "controller",
+				ParentRef:      gatewayv1.ParentReference{Name: "test"},
+			},
 		},
 		"different controller, same ref": {
-			ControllerName: "example.com/other-controller",
-			ParentRef:      specRef,
+			existing: gatewayv1.RouteParentStatus{
+				ControllerName: "example.com/other-controller",
+				ParentRef:      specRef,
+			},
+			kept: true,
 		},
 	}
-	for name, existing := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			existing := tc.existing
 			existing.Conditions = []metav1.Condition{{
 				Type: string(gatewayv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted",
 			}}
@@ -303,10 +316,15 @@ func TestParentStatusMatchingNeedsTheSameControllerAndFullParentRef(t *testing.T
 
 			reportRouteConfigError(&result, nil, gw, "controller", route, &routeConfigError{reason: routeReasonPortNotFound, message: "m"})
 
-			require.Len(t, route.Status.Parents, 2)
-			assert.Equal(t, existing, route.Status.Parents[0], "the existing entry is untouched")
-			assert.Equal(t, gatewayv1.GatewayController("controller"), route.Status.Parents[1].ControllerName)
-			assert.Equal(t, specRef, route.Status.Parents[1].ParentRef)
+			last := route.Status.Parents[len(route.Status.Parents)-1]
+			assert.Equal(t, gatewayv1.GatewayController("controller"), last.ControllerName)
+			assert.Equal(t, specRef, last.ParentRef)
+			if tc.kept {
+				require.Len(t, route.Status.Parents, 2)
+				assert.Equal(t, existing, route.Status.Parents[0], "the other controller's entry is untouched")
+			} else {
+				require.Len(t, route.Status.Parents, 1, "our entry for a ref the spec no longer has is pruned")
+			}
 		})
 	}
 

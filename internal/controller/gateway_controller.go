@@ -2664,25 +2664,16 @@ func (r *GatewayReconciler) programDownstreamHTTPRoute(
 	}
 
 	// Update the upstream route's parent status information
+	parentStatusIndex, intendedParentRef := ownParentStatusIndex(&upstreamRoute, upstreamGateway, upstreamGatewayClassControllerName)
 	var parentStatus *gatewayv1.RouteParentStatus
-	parentStatusIndex := -1
-	for i, parent := range upstreamRoute.Status.Parents {
-		if parentRefIsGateway(parent.ParentRef, upstreamGateway.Name) {
-			parentStatus = &upstreamRoute.Status.Parents[i]
-			parentStatusIndex = i
-			break
-		}
-	}
-
-	var insertParentStatus bool
-	if parentStatus == nil {
-		insertParentStatus = true
+	insertParentStatus := parentStatusIndex < 0
+	if insertParentStatus {
 		parentStatus = &gatewayv1.RouteParentStatus{
 			ControllerName: gatewayv1.GatewayController(upstreamGatewayClassControllerName),
-			ParentRef: gatewayv1.ParentReference{
-				Name: gatewayv1.ObjectName(upstreamGateway.Name),
-			},
+			ParentRef:      intendedParentRef,
 		}
+	} else {
+		parentStatus = &upstreamRoute.Status.Parents[parentStatusIndex]
 	}
 
 	// Get the status of this parent from the downstream route
@@ -2766,8 +2757,7 @@ func (r *GatewayReconciler) programDownstreamHTTPRoute(
 	switch {
 	case insertParentStatus && len(parentStatus.Conditions) > 0:
 		upstreamRoute.Status.Parents = append(upstreamRoute.Status.Parents, *parentStatus)
-	case !insertParentStatus && len(parentStatus.Conditions) == 0 &&
-		parentStatus.ControllerName == gatewayv1.GatewayController(upstreamGatewayClassControllerName):
+	case !insertParentStatus && len(parentStatus.Conditions) == 0:
 		upstreamRoute.Status.Parents = slices.Delete(upstreamRoute.Status.Parents, parentStatusIndex, parentStatusIndex+1)
 		removedParentStatus = true
 	}
@@ -3069,15 +3059,16 @@ type routeConfigError struct {
 
 func (e *routeConfigError) Error() string { return e.message }
 
-func parentRefIsGateway(ref gatewayv1.ParentReference, gatewayName string) bool {
+func parentRefIsGateway(ref gatewayv1.ParentReference, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) bool {
 	return ptr.Deref(ref.Group, gatewayv1.GroupName) == gatewayv1.GroupName &&
 		ptr.Deref(ref.Kind, KindGateway) == KindGateway &&
-		string(ref.Name) == gatewayName
+		string(ref.Name) == gateway.Name &&
+		string(ptr.Deref(ref.Namespace, gatewayv1.Namespace(route.Namespace))) == gateway.Namespace
 }
 
-func matchingParentRef(route *gatewayv1.HTTPRoute, gatewayName string) gatewayv1.ParentReference {
+func matchingParentRef(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) gatewayv1.ParentReference {
 	for _, ref := range route.Spec.ParentRefs {
-		if parentRefIsGateway(ref, gatewayName) {
+		if parentRefIsGateway(ref, route, gateway) {
 			return gatewayv1.ParentReference{
 				Group:       ref.Group,
 				Kind:        ref.Kind,
@@ -3088,7 +3079,27 @@ func matchingParentRef(route *gatewayv1.HTTPRoute, gatewayName string) gatewayv1
 			}
 		}
 	}
-	return gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gatewayName)}
+	return gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}
+}
+
+func parentRefsEqual(a, b gatewayv1.ParentReference, routeNamespace string) bool {
+	return ptr.Deref(a.Group, gatewayv1.GroupName) == ptr.Deref(b.Group, gatewayv1.GroupName) &&
+		ptr.Deref(a.Kind, KindGateway) == ptr.Deref(b.Kind, KindGateway) &&
+		ptr.Deref(a.Namespace, gatewayv1.Namespace(routeNamespace)) == ptr.Deref(b.Namespace, gatewayv1.Namespace(routeNamespace)) &&
+		a.Name == b.Name &&
+		ptr.Equal(a.SectionName, b.SectionName) &&
+		ptr.Equal(a.Port, b.Port)
+}
+
+func ownParentStatusIndex(route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway, controllerName string) (int, gatewayv1.ParentReference) {
+	intended := matchingParentRef(route, gateway)
+	for i, parent := range route.Status.Parents {
+		if parent.ControllerName == gatewayv1.GatewayController(controllerName) &&
+			parentRefsEqual(parent.ParentRef, intended, route.Namespace) {
+			return i, intended
+		}
+	}
+	return -1, intended
 }
 
 func reportRouteConfigError(
@@ -3106,18 +3117,17 @@ func reportRouteConfigError(
 		Message:            configErr.message,
 		ObservedGeneration: route.Generation,
 	}
-	for i := range route.Status.Parents {
-		if parentRefIsGateway(route.Status.Parents[i].ParentRef, upstreamGateway.Name) {
-			if !apimeta.SetStatusCondition(&route.Status.Parents[i].Conditions, condition) {
-				return
-			}
-			result.AddStatusUpdate(upstreamClient, route)
+	index, intended := ownParentStatusIndex(route, upstreamGateway, controllerName)
+	if index >= 0 {
+		if !apimeta.SetStatusCondition(&route.Status.Parents[index].Conditions, condition) {
 			return
 		}
+		result.AddStatusUpdate(upstreamClient, route)
+		return
 	}
 	route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
 		ControllerName: gatewayv1.GatewayController(controllerName),
-		ParentRef:      matchingParentRef(route, upstreamGateway.Name),
+		ParentRef:      intended,
 		Conditions:     []metav1.Condition{condition},
 	})
 	result.AddStatusUpdate(upstreamClient, route)

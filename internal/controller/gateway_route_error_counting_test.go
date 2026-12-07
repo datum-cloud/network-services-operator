@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	envoygatewayv1alpha1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
@@ -213,4 +215,118 @@ func TestOtherDownstreamWriteFailuresStillSurface(t *testing.T) {
 
 	require.Error(t, result.Err)
 	assert.True(t, apierrors.IsForbidden(result.Err))
+}
+
+func foreignParentStatus(ref gatewayv1.ParentReference) gatewayv1.RouteParentStatus {
+	return gatewayv1.RouteParentStatus{
+		ControllerName: "example.com/other-controller",
+		ParentRef:      ref,
+		Conditions: []metav1.Condition{{
+			Type:               string(gatewayv1.RouteConditionAccepted),
+			Status:             metav1.ConditionTrue,
+			Reason:             string(gatewayv1.RouteReasonAccepted),
+			Message:            "accepted by another controller",
+			ObservedGeneration: 1,
+			LastTransitionTime: metav1.NewTime(time.Unix(1700000000, 0)),
+		}},
+	}
+}
+
+func TestAnotherControllersParentStatusIsLeftAloneWhenAnErrorAppearsAndClears(t *testing.T) {
+	foreign := foreignParentStatus(gatewayv1.ParentReference{Name: "test"})
+	route := routeToEndpointSlice("route", "other-port")
+	route.Status.Parents = []gatewayv1.RouteParentStatus{foreign}
+	rig := newMissingBackendRig(t, route)
+	slice := backendSlice("other-port")
+	slice.Ports[0].Port = ptr.To(int32(9090))
+	require.NoError(t, rig.upstream.Create(rig.ctx, slice))
+
+	rig.reconcileRoutes()
+
+	var got gatewayv1.HTTPRoute
+	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKeyFromObject(route), &got))
+	require.Len(t, got.Status.Parents, 2)
+	assert.Equal(t, foreign, got.Status.Parents[0], "the other controller's entry is untouched")
+	assert.Equal(t, gatewayv1.GatewayController("test"), got.Status.Parents[1].ControllerName)
+	condition := apimeta.FindStatusCondition(got.Status.Parents[1].Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+	require.NotNil(t, condition)
+	assert.Equal(t, routeReasonPortNotFound, condition.Reason)
+
+	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKey{Namespace: "test", Name: "other-port"}, slice))
+	slice.Ports[0].Port = ptr.To(int32(8080))
+	require.NoError(t, rig.upstream.Update(rig.ctx, slice))
+
+	rig.reconcileRoutes()
+
+	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKeyFromObject(route), &got))
+	require.NotEmpty(t, got.Status.Parents)
+	assert.Equal(t, foreign, got.Status.Parents[0], "the other controller's entry is untouched after recovery")
+	for _, parent := range got.Status.Parents[1:] {
+		assert.Nil(t, apimeta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs)),
+			"our ResolvedRefs condition is cleared")
+	}
+}
+
+func TestParentStatusMatchingNeedsTheSameControllerAndFullParentRef(t *testing.T) {
+	gw := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "test"}}
+	web := gatewayv1.SectionName("web")
+	api := gatewayv1.SectionName("api")
+	specRef := gatewayv1.ParentReference{Name: "test", SectionName: &web, Port: ptr.To(gatewayv1.PortNumber(443))}
+
+	cases := map[string]gatewayv1.RouteParentStatus{
+		"same controller, different section": {
+			ControllerName: "controller",
+			ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &api, Port: ptr.To(gatewayv1.PortNumber(443))},
+		},
+		"same controller, different port": {
+			ControllerName: "controller",
+			ParentRef:      gatewayv1.ParentReference{Name: "test", SectionName: &web, Port: ptr.To(gatewayv1.PortNumber(80))},
+		},
+		"same controller, no section or port": {
+			ControllerName: "controller",
+			ParentRef:      gatewayv1.ParentReference{Name: "test"},
+		},
+		"different controller, same ref": {
+			ControllerName: "example.com/other-controller",
+			ParentRef:      specRef,
+		},
+	}
+	for name, existing := range cases {
+		t.Run(name, func(t *testing.T) {
+			existing.Conditions = []metav1.Condition{{
+				Type: string(gatewayv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted",
+			}}
+			route := routeToEndpointSlice("route", "present")
+			route.Spec.ParentRefs = []gatewayv1.ParentReference{specRef}
+			route.Status.Parents = []gatewayv1.RouteParentStatus{*existing.DeepCopy()}
+			var result Result
+
+			reportRouteConfigError(&result, nil, gw, "controller", route, &routeConfigError{reason: routeReasonPortNotFound, message: "m"})
+
+			require.Len(t, route.Status.Parents, 2)
+			assert.Equal(t, existing, route.Status.Parents[0], "the existing entry is untouched")
+			assert.Equal(t, gatewayv1.GatewayController("controller"), route.Status.Parents[1].ControllerName)
+			assert.Equal(t, specRef, route.Status.Parents[1].ParentRef)
+		})
+	}
+
+	t.Run("our own entry with the defaulted ref is updated in place", func(t *testing.T) {
+		route := routeToEndpointSlice("route", "present")
+		route.Spec.ParentRefs = []gatewayv1.ParentReference{{
+			Group:     ptr.To(gatewayv1.Group(gatewayv1.GroupName)),
+			Kind:      ptr.To(gatewayv1.Kind(KindGateway)),
+			Namespace: ptr.To(gatewayv1.Namespace("test")),
+			Name:      "test",
+		}}
+		route.Status.Parents = []gatewayv1.RouteParentStatus{{
+			ControllerName: "controller",
+			ParentRef:      gatewayv1.ParentReference{Name: "test"},
+		}}
+		var result Result
+
+		reportRouteConfigError(&result, nil, gw, "controller", route, &routeConfigError{reason: routeReasonPortNotFound, message: "m"})
+
+		require.Len(t, route.Status.Parents, 1)
+		assert.NotNil(t, apimeta.FindStatusCondition(route.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionResolvedRefs)))
+	})
 }

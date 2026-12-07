@@ -2468,12 +2468,29 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 	result := r.programDownstreamHTTPRoute(ctx, upstreamClient, upstreamGateway,
 		upstreamGatewayClassControllerName, downstreamGateway, downstreamStrategy, upstreamRoute)
 	if isWriteRace(result.Err) {
-		log.FromContext(ctx).V(1).Info("route resource changed while reconciling; retrying",
-			jsonKeyName, upstreamRoute.Name, "reason", result.Err.Error())
+		log.FromContext(ctx).Info("route resource changed while reconciling; requeueing",
+			jsonKeyName, upstreamRoute.Name, "kind", writeRaceKind(result.Err), "object", writeRaceName(result.Err),
+			"reason", result.Err.Error())
 		result.Err = nil
 		result.RequeueAfter = conflictRequeueInterval
 	}
 	return result
+}
+
+func writeRaceKind(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) && status.Status().Details != nil {
+		return status.Status().Details.Kind
+	}
+	return ""
+}
+
+func writeRaceName(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) && status.Status().Details != nil {
+		return status.Status().Details.Name
+	}
+	return ""
 }
 
 func isWriteRace(err error) bool {
@@ -2959,7 +2976,7 @@ func (r *GatewayReconciler) processDownstreamHTTPRouteRules(
 							return nil, nil, unresolvedBackends{}, &routeConfigError{
 								reason: routeReasonBackendHostnameMissing,
 								message: fmt.Sprintf("HTTPS backend EndpointSlice %s needs a hostname to verify its certificate: "+
-									"set a URLRewrite filter with a hostname on the rule", sliceKey),
+									"set a hostname in a URLRewrite filter on the rule, or set the %s annotation on the EndpointSlice", sliceKey, BackendCertHostnameAnnotation),
 							}
 						}
 
@@ -3058,6 +3075,22 @@ func parentRefIsGateway(ref gatewayv1.ParentReference, gatewayName string) bool 
 		string(ref.Name) == gatewayName
 }
 
+func matchingParentRef(route *gatewayv1.HTTPRoute, gatewayName string) gatewayv1.ParentReference {
+	for _, ref := range route.Spec.ParentRefs {
+		if parentRefIsGateway(ref, gatewayName) {
+			return gatewayv1.ParentReference{
+				Group:       ref.Group,
+				Kind:        ref.Kind,
+				Namespace:   ref.Namespace,
+				Name:        ref.Name,
+				SectionName: ref.SectionName,
+				Port:        ref.Port,
+			}
+		}
+	}
+	return gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gatewayName)}
+}
+
 func reportRouteConfigError(
 	result *Result,
 	upstreamClient client.Client,
@@ -3084,7 +3117,7 @@ func reportRouteConfigError(
 	}
 	route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
 		ControllerName: gatewayv1.GatewayController(controllerName),
-		ParentRef:      gatewayv1.ParentReference{Name: gatewayv1.ObjectName(upstreamGateway.Name)},
+		ParentRef:      matchingParentRef(route, upstreamGateway.Name),
 		Conditions:     []metav1.Condition{condition},
 	})
 	result.AddStatusUpdate(upstreamClient, route)

@@ -58,6 +58,8 @@ func TestAnHTTPSBackendWithoutAHostnameIsReportedOnTheRoute(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, condition.Status)
 	assert.Equal(t, routeReasonBackendHostnameMissing, condition.Reason)
 	assert.Contains(t, condition.Message, "test/tls")
+	assert.Contains(t, condition.Message, "URLRewrite")
+	assert.Contains(t, condition.Message, BackendCertHostnameAnnotation)
 	assert.NoError(t, rig.hubService(rig.hubRoute("served").Spec.Rules[0].BackendRefs[0].Name),
 		"the other route on the Gateway is still programmed")
 
@@ -92,6 +94,26 @@ func TestABackendPortMissingFromItsEndpointSliceIsReportedOnTheRoute(t *testing.
 	assert.Contains(t, condition.Message, "8080")
 }
 
+func TestANewParentStatusCopiesTheRouteParentRef(t *testing.T) {
+	route := routeToEndpointSlice("route", "present")
+	section := gatewayv1.SectionName("web")
+	route.Spec.ParentRefs = []gatewayv1.ParentReference{{
+		Group:       ptr.To(gatewayv1.Group(gatewayv1.GroupName)),
+		Kind:        ptr.To(gatewayv1.Kind(KindGateway)),
+		Namespace:   ptr.To(gatewayv1.Namespace("test")),
+		Name:        "test",
+		SectionName: &section,
+		Port:        ptr.To(gatewayv1.PortNumber(443)),
+	}}
+	gw := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "test"}}
+	var result Result
+
+	reportRouteConfigError(&result, nil, gw, "controller", route, &routeConfigError{reason: routeReasonPortNotFound, message: "m"})
+
+	require.Len(t, route.Status.Parents, 1)
+	assert.Equal(t, route.Spec.ParentRefs[0], route.Status.Parents[0].ParentRef)
+}
+
 func TestADownstreamCreateRacingTheCacheRequeues(t *testing.T) {
 	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
 	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
@@ -107,7 +129,7 @@ func TestADownstreamCreateRacingTheCacheRequeues(t *testing.T) {
 	result := rig.reconcileRoutesResult()
 
 	require.NoError(t, result.Err)
-	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race is retried with backoff")
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race requeues after the fixed interval")
 }
 
 func TestABackendTrafficPolicyCreateRacingTheCacheRequeues(t *testing.T) {
@@ -130,7 +152,7 @@ func TestABackendTrafficPolicyCreateRacingTheCacheRequeues(t *testing.T) {
 	result := rig.reconcileRoutesResult()
 
 	require.NoError(t, result.Err)
-	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race is retried with backoff")
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race requeues after the fixed interval")
 }
 
 func TestADownstreamEndpointSliceUpdateConflictRequeues(t *testing.T) {
@@ -154,7 +176,7 @@ func TestADownstreamEndpointSliceUpdateConflictRequeues(t *testing.T) {
 	result := rig.reconcileRoutesResult()
 
 	require.NoError(t, result.Err)
-	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict is retried with backoff")
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict requeues after the fixed interval")
 }
 
 func TestAnUpstreamEndpointSliceFinalizerConflictRequeues(t *testing.T) {
@@ -172,7 +194,7 @@ func TestAnUpstreamEndpointSliceFinalizerConflictRequeues(t *testing.T) {
 	result := rig.reconcileRoutesResult()
 
 	require.NoError(t, result.Err)
-	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict is retried with backoff")
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict requeues after the fixed interval")
 }
 
 func TestOtherDownstreamWriteFailuresStillSurface(t *testing.T) {

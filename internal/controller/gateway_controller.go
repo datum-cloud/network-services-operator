@@ -2464,6 +2464,30 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 	downstreamGateway *gatewayv1.Gateway,
 	downstreamStrategy downstreamclient.ResourceStrategy,
 	upstreamRoute gatewayv1.HTTPRoute,
+) Result {
+	result := r.programDownstreamHTTPRoute(ctx, upstreamClient, upstreamGateway,
+		upstreamGatewayClassControllerName, downstreamGateway, downstreamStrategy, upstreamRoute)
+	if isWriteRace(result.Err) {
+		log.FromContext(ctx).V(1).Info("route resource changed while reconciling; retrying",
+			jsonKeyName, upstreamRoute.Name, "reason", result.Err.Error())
+		result.Err = nil
+		result.RequeueAfter = conflictRequeueInterval
+	}
+	return result
+}
+
+func isWriteRace(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+}
+
+func (r *GatewayReconciler) programDownstreamHTTPRoute(
+	ctx context.Context,
+	upstreamClient client.Client,
+	upstreamGateway *gatewayv1.Gateway,
+	upstreamGatewayClassControllerName string,
+	downstreamGateway *gatewayv1.Gateway,
+	downstreamStrategy downstreamclient.ResourceStrategy,
+	upstreamRoute gatewayv1.HTTPRoute,
 ) (result Result) {
 	logger := log.FromContext(ctx)
 	logger.V(1).Info("processing httproute", jsonKeyName, upstreamRoute.Name)
@@ -2487,6 +2511,12 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 		downstreamGateway,
 		downstreamStrategy,
 	)
+	var configErr *routeConfigError
+	if errors.As(err, &configErr) {
+		logger.Info("httproute cannot be programmed", jsonKeyName, upstreamRoute.Name, "reason", configErr.message)
+		reportRouteConfigError(&result, upstreamClient, upstreamGateway, upstreamGatewayClassControllerName, &upstreamRoute, configErr)
+		return result
+	}
 	if err != nil {
 		result.Err = err
 		return result
@@ -2620,9 +2650,7 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 	var parentStatus *gatewayv1.RouteParentStatus
 	parentStatusIndex := -1
 	for i, parent := range upstreamRoute.Status.Parents {
-		if ptr.Deref(parent.ParentRef.Group, gatewayv1.GroupName) == gatewayv1.GroupName &&
-			ptr.Deref(parent.ParentRef.Kind, KindGateway) == KindGateway &&
-			string(parent.ParentRef.Name) == upstreamGateway.Name {
+		if parentRefIsGateway(parent.ParentRef, upstreamGateway.Name) {
 			parentStatus = &upstreamRoute.Status.Parents[i]
 			parentStatusIndex = i
 			break
@@ -2711,7 +2739,8 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 		})
 	default:
 		if c := apimeta.FindStatusCondition(parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs)); c != nil &&
-			(c.Reason == string(gatewayv1.RouteReasonBackendNotFound) || c.Reason == string(gatewayv1.RouteReasonRefNotPermitted)) {
+			(c.Reason == string(gatewayv1.RouteReasonBackendNotFound) || c.Reason == string(gatewayv1.RouteReasonRefNotPermitted) ||
+				c.Reason == routeReasonBackendHostnameMissing || c.Reason == routeReasonPortNotFound) {
 			apimeta.RemoveStatusCondition(&parentStatus.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
 		}
 	}
@@ -2867,8 +2896,10 @@ func (r *GatewayReconciler) processDownstreamHTTPRouteRules(
 					}
 
 					if endpointPort == nil {
-						logger.Info("port not found in upstream endpointslice", "endpointslice", upstreamEndpointSlice.Name, "port", *backendRef.Port)
-						return nil, nil, unresolvedBackends{}, fmt.Errorf("port not found in upstream endpointslice")
+						return nil, nil, unresolvedBackends{}, &routeConfigError{
+							reason:  routeReasonPortNotFound,
+							message: fmt.Sprintf("Port %d not found in EndpointSlice %s", *backendRef.Port, sliceKey),
+						}
 					}
 
 					if upstreamEndpointSlice.Labels[NetworkServiceBackendLabel] != "" {
@@ -2925,9 +2956,11 @@ func (r *GatewayReconciler) processDownstreamHTTPRouteRules(
 						}
 
 						if hostname == nil {
-							// TODO(jreese) set the RouteConditionResolvedRefs condition to
-							// False, as the hostname is not present.
-							return nil, nil, unresolvedBackends{}, fmt.Errorf("no hostname found in URLRewrite filters or EndpointSlice annotation on backendRef or Route %q", upstreamRoute.Name)
+							return nil, nil, unresolvedBackends{}, &routeConfigError{
+								reason: routeReasonBackendHostnameMissing,
+								message: fmt.Sprintf("HTTPS backend EndpointSlice %s needs a hostname to verify its certificate: "+
+									"set a URLRewrite filter with a hostname on the rule", sliceKey),
+							}
 						}
 
 						// BackendTLSPolicy graduated from v1alpha3 to v1 in gateway-api v1.5.
@@ -3005,6 +3038,56 @@ func (r *GatewayReconciler) processDownstreamHTTPRouteRules(
 	}
 
 	return rules, downstreamResources, unresolved, nil
+}
+
+const (
+	routeReasonBackendHostnameMissing = "BackendHostnameMissing"
+	routeReasonPortNotFound           = "PortNotFound"
+)
+
+type routeConfigError struct {
+	reason  string
+	message string
+}
+
+func (e *routeConfigError) Error() string { return e.message }
+
+func parentRefIsGateway(ref gatewayv1.ParentReference, gatewayName string) bool {
+	return ptr.Deref(ref.Group, gatewayv1.GroupName) == gatewayv1.GroupName &&
+		ptr.Deref(ref.Kind, KindGateway) == KindGateway &&
+		string(ref.Name) == gatewayName
+}
+
+func reportRouteConfigError(
+	result *Result,
+	upstreamClient client.Client,
+	upstreamGateway *gatewayv1.Gateway,
+	controllerName string,
+	route *gatewayv1.HTTPRoute,
+	configErr *routeConfigError,
+) {
+	condition := metav1.Condition{
+		Type:               string(gatewayv1.RouteConditionResolvedRefs),
+		Status:             metav1.ConditionFalse,
+		Reason:             configErr.reason,
+		Message:            configErr.message,
+		ObservedGeneration: route.Generation,
+	}
+	for i := range route.Status.Parents {
+		if parentRefIsGateway(route.Status.Parents[i].ParentRef, upstreamGateway.Name) {
+			if !apimeta.SetStatusCondition(&route.Status.Parents[i].Conditions, condition) {
+				return
+			}
+			result.AddStatusUpdate(upstreamClient, route)
+			return
+		}
+	}
+	route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
+		ControllerName: gatewayv1.GatewayController(controllerName),
+		ParentRef:      gatewayv1.ParentReference{Name: gatewayv1.ObjectName(upstreamGateway.Name)},
+		Conditions:     []metav1.Condition{condition},
+	})
+	result.AddStatusUpdate(upstreamClient, route)
 }
 
 type unresolvedBackends struct {

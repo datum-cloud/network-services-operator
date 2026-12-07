@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package controller
+
+import (
+	"context"
+	"testing"
+
+	envoygatewayv1alpha1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"go.datum.net/network-services-operator/internal/downstreamclient"
+)
+
+var endpointSlices = schema.GroupResource{Group: discoveryv1.GroupName, Resource: "endpointslices"}
+
+func httpsBackendSlice(name string) *discoveryv1.EndpointSlice {
+	slice := backendSlice(name)
+	slice.Ports[0].Name = ptr.To("https")
+	slice.Ports[0].AppProtocol = ptr.To(SchemeHTTPS)
+	return slice
+}
+
+func (r *missingBackendRig) interceptDownstream(funcs interceptor.Funcs) {
+	r.downstream = interceptor.NewClient(r.downstream.(client.WithWatch), funcs)
+	r.strategy = downstreamclient.NewMappedNamespaceResourceStrategy("test", r.upstream, r.downstream)
+}
+
+func (r *missingBackendRig) interceptUpstream(funcs interceptor.Funcs) {
+	r.upstream = interceptor.NewClient(r.upstream.(client.WithWatch), funcs)
+	r.strategy = downstreamclient.NewMappedNamespaceResourceStrategy("test", r.upstream, r.downstream)
+}
+
+func (r *missingBackendRig) reconcileRoutesResult() Result {
+	r.t.Helper()
+	return r.reconciler.ensureDownstreamGatewayHTTPRoutes(r.ctx, r.upstream, r.gateway, "test", r.hubGateway, r.strategy, nil, nil, nil)
+}
+
+func TestAnHTTPSBackendWithoutAHostnameIsReportedOnTheRoute(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("nohost", "tls"), routeToEndpointSlice("served", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, httpsBackendSlice("tls")))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+
+	rig.reconcileRoutes()
+
+	condition := rig.resolvedRefs("nohost")
+	require.NotNil(t, condition)
+	assert.Equal(t, metav1.ConditionFalse, condition.Status)
+	assert.Equal(t, routeReasonBackendHostnameMissing, condition.Reason)
+	assert.Contains(t, condition.Message, "test/tls")
+	assert.NoError(t, rig.hubService(rig.hubRoute("served").Spec.Rules[0].BackendRefs[0].Name),
+		"the other route on the Gateway is still programmed")
+
+	var slice discoveryv1.EndpointSlice
+	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKey{Namespace: "test", Name: "tls"}, &slice))
+	slice.Annotations = map[string]string{BackendCertHostnameAnnotation: "origin.example.com"}
+	require.NoError(t, rig.upstream.Update(rig.ctx, &slice))
+
+	rig.reconcileRoutes()
+
+	assert.Nil(t, rig.resolvedRefs("nohost"), "fixing the backend clears the condition")
+	var policy gatewayv1.BackendTLSPolicy
+	require.NoError(t, rig.downstream.Get(rig.ctx, client.ObjectKey{
+		Namespace: rig.hubGateway.Namespace,
+		Name:      string(rig.hubRoute("nohost").Spec.Rules[0].BackendRefs[0].Name),
+	}, &policy))
+	assert.Equal(t, gatewayv1.PreciseHostname("origin.example.com"), policy.Spec.Validation.Hostname)
+}
+
+func TestABackendPortMissingFromItsEndpointSliceIsReportedOnTheRoute(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("wrongport", "other-port"))
+	slice := backendSlice("other-port")
+	slice.Ports[0].Port = ptr.To(int32(9090))
+	require.NoError(t, rig.upstream.Create(rig.ctx, slice))
+
+	rig.reconcileRoutes()
+
+	condition := rig.resolvedRefs("wrongport")
+	require.NotNil(t, condition)
+	assert.Equal(t, metav1.ConditionFalse, condition.Status)
+	assert.Equal(t, routeReasonPortNotFound, condition.Reason)
+	assert.Contains(t, condition.Message, "8080")
+}
+
+func TestADownstreamCreateRacingTheCacheRequeues(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+	rig.interceptDownstream(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*discoveryv1.EndpointSlice); ok {
+				return apierrors.NewAlreadyExists(endpointSlices, obj.GetName())
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+
+	result := rig.reconcileRoutesResult()
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race is retried with backoff")
+}
+
+func TestABackendTrafficPolicyCreateRacingTheCacheRequeues(t *testing.T) {
+	route := routeToEndpointSlice("route", "present")
+	rig := newMissingBackendRig(t, route)
+	slice := backendSlice("present")
+	slice.Labels = map[string]string{NetworkServiceBackendLabel: "service"}
+	require.NoError(t, rig.upstream.Create(rig.ctx, slice))
+	rig.interceptDownstream(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*envoygatewayv1alpha1.BackendTrafficPolicy); ok {
+				return apierrors.NewAlreadyExists(schema.GroupResource{
+					Group: envoygatewayv1alpha1.GroupName, Resource: "backendtrafficpolicies",
+				}, obj.GetName())
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+
+	result := rig.reconcileRoutesResult()
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race is retried with backoff")
+}
+
+func TestADownstreamEndpointSliceUpdateConflictRequeues(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+	rig.reconcileRoutes()
+
+	var slice discoveryv1.EndpointSlice
+	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKey{Namespace: "test", Name: "present"}, &slice))
+	slice.Endpoints = []discoveryv1.Endpoint{{Addresses: []string{"8.8.4.4"}}}
+	require.NoError(t, rig.upstream.Update(rig.ctx, &slice))
+	rig.interceptDownstream(interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*discoveryv1.EndpointSlice); ok {
+				return apierrors.NewConflict(endpointSlices, obj.GetName(), nil)
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+
+	result := rig.reconcileRoutesResult()
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict is retried with backoff")
+}
+
+func TestAnUpstreamEndpointSliceFinalizerConflictRequeues(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+	rig.interceptUpstream(interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*discoveryv1.EndpointSlice); ok {
+				return apierrors.NewConflict(endpointSlices, obj.GetName(), nil)
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+
+	result := rig.reconcileRoutesResult()
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the conflict is retried with backoff")
+}
+
+func TestOtherDownstreamWriteFailuresStillSurface(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+	rig.interceptDownstream(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Service); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, obj.GetName(), nil)
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+
+	result := rig.reconcileRoutesResult()
+
+	require.Error(t, result.Err)
+	assert.True(t, apierrors.IsForbidden(result.Err))
+}

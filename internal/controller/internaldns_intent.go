@@ -123,6 +123,9 @@ func verifyInternalDNSIntent(
 		!accessBindingMatches(binding, dnsContext, annotations[InternalDNSRegionAnnotation], annotations[InternalDNSServiceDestinationAnnotation]) {
 		return errInternalDNSIntentUnverified
 	}
+	if revision := annotations[internalDNSSourceRevisionAnnotation]; revision != "" && revision != dnsSourceRevision(networkContext, network, dnsContext, binding) {
+		return errInternalDNSIntentUnverified
+	}
 	if notAccepted || !accessBindingAccepted(binding) {
 		return errInternalDNSAccessNotAccepted
 	}

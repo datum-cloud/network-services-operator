@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ const (
 	InternalDNSServiceDestinationAnnotation = internaldns.ServiceDestinationAnnotation
 	InternalDNSSuffixAnnotation             = "networking.datumapis.com/internal-dns-suffix"
 	InternalDNSRegionAnnotation             = internaldns.RegionAnnotation
+	internalDNSSourceRevisionAnnotation     = "networking.datumapis.com/internal-dns-source-revision"
 
 	internalDNSOwnerNetworkUIDAnnotation = "networking.datumapis.com/internal-dns-network-uid"
 	internalDNSOwnerProjectUIDAnnotation = "networking.datumapis.com/internal-dns-project-uid"
@@ -241,7 +243,12 @@ func (r *InternalDNSProjectReconciler) reconcile(
 		return ctrl.Result{RequeueAfter: internalDNSResyncInterval}, nil
 	}
 
+	revision := ""
+	if r.Config.PublishPathProof {
+		revision = dnsSourceRevision(networkContext, network, dnsContext, binding)
+	}
 	if err := r.publishIntent(ctx, cl, networkContext, map[string]string{
+		internalDNSSourceRevisionAnnotation:     revision,
 		InternalDNSContextNameAnnotation:        dnsContext.GetName(),
 		InternalDNSAccessNameAnnotation:         binding.GetName(),
 		InternalDNSServiceDestinationAnnotation: destination,
@@ -805,13 +812,13 @@ func (r *InternalDNSReadinessReconciler) publish(
 			return ctrl.Result{}, lookupErr
 		}
 		if !disabled {
-			return ctrl.Result{}, r.updateProject(ctx, cl, projectContext, nil, condition)
+			return ctrl.Result{}, r.updateProject(ctx, cl, projectContext, nil, nil, condition)
 		}
 		// Re-enabling DNS doesn't touch the context until access is ready,
 		// so check again rather than wait for a hub event.
 		condition.Reason = networkingv1alpha.NetworkContextDNSReadyReasonDisabled
 		condition.Message = "DNS is turned off for this network"
-		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, r.updateProject(ctx, cl, projectContext, nil, condition)
+		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, r.updateProject(ctx, cl, projectContext, nil, nil, condition)
 	}
 
 	access := hubContext.Status.DNSAccess
@@ -833,15 +840,38 @@ func (r *InternalDNSReadinessReconciler) publish(
 			condition.Reason = hubCondition.Reason
 			condition.Message = hubCondition.Message
 		}
-		err := r.updateProject(ctx, cl, projectContext, retainedDNSSettings(projectContext.Spec.DNS, intent), condition)
+		err := r.updateProject(ctx, cl, projectContext, retainedDNSSettings(projectContext.Spec.DNS, intent), nil, condition)
 		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, err
 	}
-	err = r.updateProject(ctx, cl, projectContext, intent, metav1.Condition{
+	var verified *networkingv1alpha.NetworkDNSAccessStatus
+	var checkErr error
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	proof := access.Proof
+	if r.Config.PublishPathProof && proof != nil && hubContext.DeletionTimestamp.IsZero() &&
+		hubCondition.ObservedGeneration == hubContext.Generation && proof.ValidUntil.After(now()) &&
+		proof.ConsumerVPCUID != "" && proof.NetworkUID != "" && proof.NetworkUID == projectContext.Labels[networkingv1alpha.NetworkUIDLabel] &&
+		proof.NetworkUID == hubContext.Labels[networkingv1alpha.NetworkUIDLabel] && proof.LocationName != "" && proof.LocationName == projectContext.Spec.Location.Name &&
+		projectContext.Spec.Network == hubContext.Spec.Network && projectContext.Spec.Location == hubContext.Spec.Location &&
+		proof.SourceRevision != "" && proof.SourceRevision == projectContext.Annotations[internalDNSSourceRevisionAnnotation] {
+		var current bool
+		current, checkErr = currentDNSProofSource(ctx, cl, projectContext, proof.SourceRevision)
+		if current && proof.ValidUntil.After(now()) {
+			verified = access.DeepCopy()
+		}
+	}
+	err = r.updateProject(ctx, cl, projectContext, intent, verified, metav1.Condition{
 		Type: networkingv1alpha.NetworkContextDNSReady, Status: metav1.ConditionTrue,
 		Reason:  networkingv1alpha.NetworkContextDNSReadyReasonReady,
 		Message: "DNS configuration and private network programming are current",
 	})
-	return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, err
+	requeue := internalDNSRetryInterval
+	if verified != nil {
+		requeue = min(requeue, max(time.Nanosecond, proof.ValidUntil.Sub(now())))
+	}
+	return ctrl.Result{RequeueAfter: requeue}, errors.Join(checkErr, err)
 }
 
 func (r *InternalDNSReadinessReconciler) updateProject(
@@ -849,18 +879,21 @@ func (r *InternalDNSReadinessReconciler) updateProject(
 	cl client.Client,
 	networkContext *networkingv1alpha.NetworkContext,
 	settings *networkingv1alpha.NetworkDNSSettings,
+	access *networkingv1alpha.NetworkDNSAccessStatus,
 	condition metav1.Condition,
 ) error {
 	var errs []error
 	if !equalDNSSettings(networkContext.Spec.DNS, settings) {
-		patch := client.MergeFrom(networkContext.DeepCopy())
+		patch := client.MergeFromWithOptions(networkContext.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		networkContext.Spec.DNS = settings
 		if err := cl.Patch(ctx, networkContext, patch); err != nil {
 			return err
 		}
 	}
 	condition.ObservedGeneration = networkContext.Generation
-	if apimeta.SetStatusCondition(&networkContext.Status.Conditions, condition) {
+	changed := !reflect.DeepEqual(networkContext.Status.DNSAccess, access)
+	networkContext.Status.DNSAccess = access
+	if apimeta.SetStatusCondition(&networkContext.Status.Conditions, condition) || changed {
 		if err := cl.Status().Update(ctx, networkContext); err != nil {
 			errs = append(errs, err)
 		}
@@ -1020,8 +1053,33 @@ func sameInternalDNSIntent(project, hub map[string]string) bool {
 	return true
 }
 
+func dnsSourceRevision(context client.Object, network *networkingv1alpha.Network, resolver, binding *unstructured.Unstructured) string {
+	if context.GetUID() == "" || network.UID == "" || network.Generation < 1 || context.GetLabels()[networkingv1alpha.NetworkUIDLabel] != string(network.UID) || resolver.GetUID() == "" || resolver.GetGeneration() < 1 || binding.GetUID() == "" || binding.GetGeneration() < 1 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v1/%s/%s/%d/%s/%d/%s/%d", context.GetUID(), network.UID, network.Generation, resolver.GetUID(), resolver.GetGeneration(), binding.GetUID(), binding.GetGeneration())))
+	return hex.EncodeToString(sum[:])
+}
+
+func currentDNSProofSource(ctx context.Context, cl client.Reader, context *networkingv1alpha.NetworkContext, revision string) (bool, error) {
+	network := &networkingv1alpha.Network{}
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: context.Namespace, Name: context.Spec.Network.Name}, network); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	resolver := newInternalDNSObject(internalDNSContextGVK, context.Namespace, context.Annotations[InternalDNSContextNameAnnotation])
+	binding := newInternalDNSObject(internalDNSAccessGVK, context.Namespace, context.Annotations[InternalDNSAccessNameAnnotation])
+	for _, object := range []*unstructured.Unstructured{resolver, binding} {
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+	}
+	suffix, _, _ := unstructured.NestedString(resolver.Object, "status", "managedNamespace", "suffix")
+	return revision != "" && revision == dnsSourceRevision(context, network, resolver, binding) && network.DeletionTimestamp.IsZero() && network.Spec.DNS.Mode != networkingv1alpha.NetworkDNSModeDisabled && resolverContextReady(resolver) && bindingReady(binding) && accessBindingAccepted(binding) && suffix != "" && suffix == context.Annotations[InternalDNSSuffixAnnotation] && accessBindingMatches(binding, resolver, context.Annotations[InternalDNSRegionAnnotation], context.Annotations[InternalDNSServiceDestinationAnnotation]) && resolver.GetAnnotations()[internalDNSOwnerNetworkUIDAnnotation] == string(network.UID) && binding.GetAnnotations()[internalDNSOwnerNetworkUIDAnnotation] == string(network.UID), nil
+}
+
 func internalDNSIntentAnnotations() []string {
 	return []string{
+		internalDNSSourceRevisionAnnotation,
 		InternalDNSRegionAnnotation,
 		InternalDNSContextNameAnnotation,
 		InternalDNSAccessNameAnnotation,

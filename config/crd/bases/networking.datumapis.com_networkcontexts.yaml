@@ -289,6 +289,33 @@ spec:
                     x-kubernetes-validations:
                     - message: nameservers must contain IP addresses
                       rule: self.all(n, isIP(n))
+                  proof:
+                    description: |-
+                      Proof binds this observation to a source revision, placement and consumer
+                      VPC. Absent on legacy reports. Never authorize from an expired proof,
+                      retained settings, or a non-current DNSReady condition.
+                    properties:
+                      consumerVPCUID:
+                        type: string
+                      locationName:
+                        type: string
+                      networkUID:
+                        type: string
+                      sourceRevision:
+                        description: |-
+                          SourceRevision identifies the project NetworkContext lifetime and the
+                          Network, resolver context and access binding UIDs and generations.
+                        type: string
+                      validUntil:
+                        format: date-time
+                        type: string
+                    required:
+                    - consumerVPCUID
+                    - locationName
+                    - networkUID
+                    - sourceRevision
+                    - validUntil
+                    type: object
                   serviceDestination:
                     description: ServiceDestination identifies this DNS context inside
                       the shared service.

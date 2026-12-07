@@ -2,6 +2,8 @@
 
 package v1alpha
 
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 // +kubebuilder:validation:Enum=Managed;Disabled
 type NetworkDNSMode string
 
@@ -64,6 +66,10 @@ type NetworkDNSSettings struct {
 
 // NetworkDNSAccessStatus reports the private path verified for one context.
 type NetworkDNSAccessStatus struct {
+	// Proof binds this observation to a source revision, placement and consumer
+	// VPC. Absent on legacy reports. Never authorize from an expired proof,
+	// retained settings, or a non-current DNSReady condition.
+	Proof *NetworkDNSPathProof `json:"proof,omitempty"`
 	// ContextRef identifies the DNS context used for the proof.
 	ContextRef NetworkDNSObjectReference `json:"contextRef"`
 
@@ -81,6 +87,16 @@ type NetworkDNSAccessStatus struct {
 	// +kubebuilder:validation:MaxItems=3
 	// +kubebuilder:validation:XValidation:rule="self.all(n, isIP(n))",message="nameservers must contain IP addresses"
 	Nameservers []string `json:"nameservers,omitempty"`
+}
+
+type NetworkDNSPathProof struct {
+	// SourceRevision identifies the project NetworkContext lifetime and the
+	// Network, resolver context and access binding UIDs and generations.
+	SourceRevision string      `json:"sourceRevision"`
+	NetworkUID     string      `json:"networkUID"`
+	LocationName   string      `json:"locationName"`
+	ConsumerVPCUID string      `json:"consumerVPCUID"`
+	ValidUntil     metav1.Time `json:"validUntil"`
 }
 
 const (

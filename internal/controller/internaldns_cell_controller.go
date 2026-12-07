@@ -179,16 +179,21 @@ func (r *InternalDNSCellReconciler) reconcile(
 	}
 	now := r.now()
 	requeue := internalDNSRetryInterval
+	var deadline time.Time
 	for _, path := range paths {
 		// A Spread endpoint's plan depends on which producers the nodes
 		// report healthy, which can change when a report expires without any
 		// object changing. Recheck no later than that.
 		endpoint := serviceplan.WithProducerReports(path.endpoint, reports)
-		if expiry, ok := serviceplan.NextProducerReportExpiry(endpoint, now); ok && expiry < requeue {
-			requeue = max(expiry, time.Second)
+		if expiry, ok := serviceplan.NextProducerReportExpiry(endpoint, now); ok {
+			deadline = earlierDNSDeadline(deadline, now.Add(expiry))
+			if expiry < requeue {
+				requeue = max(expiry, time.Second)
+			}
 		}
 		validUntil, ready := policyProgrammed(path.policy, endpoint, attachmentPointers, vpc.Status.VPC, now)
 		if ready {
+			deadline = earlierDNSDeadline(deadline, validUntil)
 			// Recheck when the earliest acknowledgment lapses, in case its node
 			// stops renewing it.
 			if left := validUntil.Sub(now); left < requeue {
@@ -209,6 +214,9 @@ func (r *InternalDNSCellReconciler) reconcile(
 		AccessBindingRef:   settings.AccessBindingRef,
 		ServiceDestination: serviceDestination,
 		Nameservers:        r.Config.Nameservers(),
+	}
+	if r.Config.PublishPathProof {
+		access.Proof = newDNSPathProof(networkContext, string(vpc.UID), now, deadline)
 	}
 	if err := r.report(ctx, networkContext, access, metav1.Condition{
 		Type: networkingv1alpha.NetworkContextDNSReady, Status: metav1.ConditionTrue,
@@ -521,6 +529,21 @@ func policyProgrammed(
 	return validUntil, true
 }
 
+func earlierDNSDeadline(current, next time.Time) time.Time {
+	if current.IsZero() || next.Before(current) {
+		return next
+	}
+	return current
+}
+
+func newDNSPathProof(context *networkingv1alpha.NetworkContext, vpcUID string, now, deadline time.Time) *networkingv1alpha.NetworkDNSPathProof {
+	revision, networkUID, location := context.Annotations[internalDNSSourceRevisionAnnotation], context.Labels[networkingv1alpha.NetworkUIDLabel], context.Spec.Location.Name
+	if revision == "" || networkUID == "" || location == "" || vpcUID == "" || !now.Before(deadline) {
+		return nil
+	}
+	return &networkingv1alpha.NetworkDNSPathProof{SourceRevision: revision, NetworkUID: networkUID, LocationName: location, ConsumerVPCUID: vpcUID, ValidUntil: metav1.NewTime(deadline)}
+}
+
 func (r *InternalDNSCellReconciler) report(
 	ctx context.Context,
 	networkContext *networkingv1alpha.NetworkContext,
@@ -533,9 +556,14 @@ func (r *InternalDNSCellReconciler) report(
 	if err := hub.Get(ctx, key, current); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	patch := client.MergeFrom(current.DeepCopy())
+	patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	if !sameInternalDNSIntent(networkContext.Annotations, current.Annotations) || networkContext.Spec.Network != current.Spec.Network || networkContext.Spec.Location != current.Spec.Location || networkContext.Labels[networkingv1alpha.NetworkUIDLabel] != current.Labels[networkingv1alpha.NetworkUIDLabel] || !current.DeletionTimestamp.IsZero() {
+		return nil
+	}
 	if access != nil || condition.Status != metav1.ConditionUnknown {
 		current.Status.DNSAccess = access
+	} else if current.Status.DNSAccess != nil {
+		current.Status.DNSAccess.Proof = nil
 	}
 	condition.ObservedGeneration = current.Generation
 	apimeta.SetStatusCondition(&current.Status.Conditions, condition)

@@ -247,6 +247,8 @@ func (c *NetworkPresenceConfig) validate() error {
 // InternalDNSConfig configures managed resolver access and private service
 // programming.
 type InternalDNSConfig struct {
+	// PublishPathProof enables revision-bound DNS observations for route consumers.
+	PublishPathProof bool `json:"publishPathProof,omitempty"`
 	// Enabled activates the alpha Internal DNS integration.
 	Enabled bool `json:"enabled,omitempty"`
 

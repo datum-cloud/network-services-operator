@@ -179,7 +179,7 @@ func (r *InternalDNSCellReconciler) reconcile(
 				return ctrl.Result{}, err
 			}
 			if !slices.Equal(refs, policy.Spec.EdgeServiceRefs) {
-				edgeErr = errors.New("Galactic did not retain the requested EdgeService references")
+				edgeErr = errors.New("service route policy did not retain the requested EdgeService references")
 			}
 			paths = append(paths, servicePath{endpoint: endpoint, policy: policy})
 			current[endpoint.Name] = true

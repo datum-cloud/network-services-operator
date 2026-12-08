@@ -6,6 +6,12 @@ latest-milestone: "TBD"
 
 # Internal DNS for VPC resources
 
+### Connect gateway rollout
+
+The cell setting `internalDNS.masqueProvider` is optional. Set it to the exact name of the trusted MASQUE `EdgeProvider` only after upgrading Galactic's ServiceRoutePolicy CRD, planners, node programming and acknowledgments to support `spec.edgeServiceRefs`. The cell operator requires read access to EdgeServices and EdgeAttachments. An empty setting keeps workload-only DNS and does not read either Edge API.
+
+The operator retains the VPC attachment selector on each existing UDP/TCP port 53 policy and adds namespaced, UID-pinned references for packet-access grants in that policy's VPC. Public listeners are excluded. Membership is recomputed on the normal cell reconciliation interval (at most ten seconds between scheduled checks in the absence of errors). Without workload attachments, the cell requires one live VPC with a fabric identity and a controller reference to the current NetworkContext object. A similarly named VPC, or a VPC in another namespace, is not evidence. If ownership is missing or ambiguous, the operator withdraws its edge references. This does not add a DNS credential, per-query check or independent expiry.
+
 Tracking issue: [Internal DNS for Galactic VPC](https://github.com/datum-cloud/enhancements/issues/921).
 
 - [Summary](#summary)

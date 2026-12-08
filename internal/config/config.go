@@ -247,6 +247,9 @@ func (c *NetworkPresenceConfig) validate() error {
 // InternalDNSConfig configures managed resolver access and private service
 // programming.
 type InternalDNSConfig struct {
+	// MASQUEProvider names the trusted Galactic packet provider for DNS. Empty
+	// preserves workload-only routing without requiring the Edge APIs.
+	MASQUEProvider string `json:"masqueProvider,omitempty"`
 	// Enabled activates the alpha Internal DNS integration.
 	Enabled bool `json:"enabled,omitempty"`
 

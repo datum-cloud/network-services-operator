@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,6 +61,7 @@ type InternalDNSCellReconciler struct {
 // +kubebuilder:rbac:groups=networking.datumapis.com,resources=networkcontexts;networkinterfaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.datumapis.com,resources=networkcontexts/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=galactic.datumapis.com,resources=vpcs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=edgeservices;edgeattachments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=galactic.datumapis.com,resources=vpcattachments,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=galactic.datumapis.com,resources=serviceendpoints;serviceroutepolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=galactic.datumapis.com,resources=serviceroutepolicies/status,verbs=get
@@ -111,6 +113,14 @@ func (r *InternalDNSCellReconciler) reconcile(
 	}
 
 	vpc, consumerAttachments, err := r.consumerVPC(ctx, cl, networkContext)
+	if r.Config.MASQUEProvider != "" && errors.Is(err, errNoConsumerInterfaces) {
+		vpc, err = ownedDNSVPC(ctx, cl, networkContext)
+	}
+	if err != nil {
+		if clearErr := withdrawDNSEdgeRefs(ctx, cl, networkContext); clearErr != nil {
+			return ctrl.Result{}, clearErr
+		}
+	}
 	if errors.Is(err, errNoConsumerInterfaces) {
 		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, r.report(ctx, networkContext, nil, noAttachmentsCondition())
 	}
@@ -120,6 +130,16 @@ func (r *InternalDNSCellReconciler) reconcile(
 			Reason:  networkingv1alpha.NetworkContextDNSReadyReasonNetworkIdentityAbsent,
 			Message: err.Error(),
 		})
+	}
+	edge, refs, edgeErr := dnsEdgeConsumers(ctx, cl, r.Config.MASQUEProvider, vpc)
+	if len(consumerAttachments) == 0 && len(refs) == 0 {
+		if err := withdrawDNSEdgeRefs(ctx, cl, networkContext); err != nil {
+			return ctrl.Result{}, err
+		}
+		if edgeErr != nil {
+			return ctrl.Result{}, errors.Join(edgeErr, r.report(ctx, networkContext, nil, edgePathUnavailable(edgeErr)))
+		}
+		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, r.report(ctx, networkContext, nil, noAttachmentsCondition())
 	}
 	for _, attachment := range consumerAttachments {
 		if attachment.Labels[internalDNSConsumerVPCLabel] == string(vpc.UID) {
@@ -153,10 +173,13 @@ func (r *InternalDNSCellReconciler) reconcile(
 	for index, resolver := range r.Config.EffectiveResolvers() {
 		for _, protocol := range internalDNSServiceProtocols {
 			endpoint, policy, err := r.ensureServicePath(
-				ctx, cl, networkContext, vpc, index, resolver, protocol, serviceDestination, region,
+				ctx, cl, networkContext, vpc, index, resolver, protocol, serviceDestination, region, refs,
 			)
 			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if !slices.Equal(refs, policy.Spec.EdgeServiceRefs) {
+				edgeErr = errors.New("service route policy did not retain the requested EdgeService references")
 			}
 			paths = append(paths, servicePath{endpoint: endpoint, policy: policy})
 			current[endpoint.Name] = true
@@ -164,6 +187,9 @@ func (r *InternalDNSCellReconciler) reconcile(
 	}
 	if err := r.deleteServicePaths(ctx, cl, networkContext, current); err != nil {
 		return ctrl.Result{}, err
+	}
+	if edgeErr != nil {
+		return ctrl.Result{}, errors.Join(edgeErr, r.report(ctx, networkContext, nil, edgePathUnavailable(edgeErr)))
 	}
 
 	reports, err := r.producerReports(ctx, cl, networkContext.Namespace)
@@ -187,7 +213,7 @@ func (r *InternalDNSCellReconciler) reconcile(
 		if expiry, ok := serviceplan.NextProducerReportExpiry(endpoint, now); ok && expiry < requeue {
 			requeue = max(expiry, time.Second)
 		}
-		validUntil, ready := policyProgrammed(path.policy, endpoint, attachmentPointers, vpc.Status.VPC, now)
+		validUntil, ready := policyProgrammed(path.policy, endpoint, attachmentPointers, vpc.Status.VPC, now, edge)
 		if ready {
 			// Recheck when the earliest acknowledgment lapses, in case its node
 			// stops renewing it.
@@ -196,7 +222,7 @@ func (r *InternalDNSCellReconciler) reconcile(
 			}
 		}
 		if !ready {
-			condition := unreadyPathCondition(path.policy, endpoint, attachmentPointers, vpc.Status.VPC, now)
+			condition := unreadyPathCondition(path.policy, endpoint, attachmentPointers, vpc.Status.VPC, now, edge)
 			if err := r.report(ctx, networkContext, nil, condition); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -316,6 +342,7 @@ func (r *InternalDNSCellReconciler) ensureServicePath(
 	protocol networkv1alpha1.NetworkServiceProtocol,
 	destination string,
 	region string,
+	refs []networkv1alpha1.ServiceRouteEdgeServiceReference,
 ) (*networkv1alpha1.ServiceEndpoint, *networkv1alpha1.ServiceRoutePolicy, error) {
 	name := internalDNSServicePathName(networkContext, index, resolver.Frontend, protocol)
 	endpoint := &networkv1alpha1.ServiceEndpoint{ObjectMeta: metav1.ObjectMeta{
@@ -336,10 +363,11 @@ func (r *InternalDNSCellReconciler) ensureServicePath(
 	_, err = controllerutil.CreateOrUpdate(ctx, cl, policy, func() error {
 		labelInternalDNSRoute(policy, networkContext)
 		policy.Spec = networkv1alpha1.ServiceRoutePolicySpec{
-			ServiceRef:     networkv1alpha1.ServiceEndpointReference{Name: endpoint.Name},
-			ConsumerVPCRef: &networkv1alpha1.ServiceRouteVPCReference{Name: vpc.Name, UID: string(vpc.UID)},
-			Frontend:       &networkv1alpha1.ServiceRouteFrontend{Address: resolver.Frontend},
-			Authorization:  &networkv1alpha1.ServiceRouteAuthorization{Persistent: true},
+			EdgeServiceRefs: refs,
+			ServiceRef:      networkv1alpha1.ServiceEndpointReference{Name: endpoint.Name},
+			ConsumerVPCRef:  &networkv1alpha1.ServiceRouteVPCReference{Name: vpc.Name, UID: string(vpc.UID)},
+			Frontend:        &networkv1alpha1.ServiceRouteFrontend{Address: resolver.Frontend},
+			Authorization:   &networkv1alpha1.ServiceRouteAuthorization{Persistent: true},
 			AttachmentSelector: metav1.LabelSelector{MatchLabels: map[string]string{
 				internalDNSConsumerVPCLabel: string(vpc.UID),
 			}},
@@ -459,8 +487,9 @@ func unreadyPathCondition(
 	attachments []*cloudv1alpha1.VPCAttachment,
 	consumerVPCIdentity string,
 	now time.Time,
+	edge ...serviceplan.EdgeInputs,
 ) metav1.Condition {
-	_, err := serviceplan.ProgrammingPlanAt(policy, endpoint, attachments, consumerVPCIdentity, now)
+	_, err := serviceplan.ProgrammingPlanAt(policy, endpoint, attachments, consumerVPCIdentity, now, edge...)
 	if errors.Is(err, serviceplan.ErrNoEligibleConsumers) {
 		return noAttachmentsCondition()
 	}
@@ -489,13 +518,14 @@ func policyProgrammed(
 	attachments []*cloudv1alpha1.VPCAttachment,
 	consumerVPCIdentity string,
 	now time.Time,
+	edge ...serviceplan.EdgeInputs,
 ) (time.Time, bool) {
 	if policy.UID == "" || endpoint.UID == "" || policy.Status.ObservedGeneration != policy.Generation ||
 		!apimeta.IsStatusConditionTrue(policy.Status.Conditions, networkv1alpha1.ConditionTypeServiceRouteAccepted) ||
 		policy.Spec.Authorization == nil || !policy.Spec.Authorization.Persistent {
 		return time.Time{}, false
 	}
-	plan, err := serviceplan.ProgrammingPlanAt(policy, endpoint, attachments, consumerVPCIdentity, now)
+	plan, err := serviceplan.ProgrammingPlanAt(policy, endpoint, attachments, consumerVPCIdentity, now, edge...)
 	if err != nil {
 		return time.Time{}, false
 	}

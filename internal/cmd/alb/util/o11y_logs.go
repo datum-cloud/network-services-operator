@@ -92,7 +92,13 @@ func QueryLogs(ctx context.Context, cfg *rest.Config, q LogsQuery) ([]LogEntry, 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", UserAgent())
+	// cfg's own user agent wins: a server reading logs through here is not the
+	// plugin, and must not be recorded as one.
+	userAgent := cfg.UserAgent
+	if userAgent == "" {
+		userAgent = UserAgent()
+	}
+	req.Header.Set("User-Agent", userAgent)
 	if cfg.BearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.BearerToken)
 	}

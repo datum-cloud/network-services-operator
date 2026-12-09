@@ -87,6 +87,17 @@ func sameEndpoint(a, b string) bool {
 	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
 }
 
+// UserAgent is what the server named name sends the control plane, which names
+// the client behind every API call from this header alone. It carries the
+// version the binary was stamped with, or fallback when it was built without
+// one.
+func UserAgent(name, stamped, fallback string) string {
+	if stamped == "" {
+		stamped = fallback
+	}
+	return util.ProductUserAgent(name, stamped)
+}
+
 // CallerConfig returns a function resolving the REST config one request reads
 // through. Resolution is deferred to call time so a request carrying no
 // credentials fails as a tool error the model can report, rather than as a nil

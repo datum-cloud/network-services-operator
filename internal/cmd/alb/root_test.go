@@ -4,6 +4,7 @@ package alb
 
 import (
 	"io"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,4 +88,27 @@ func TestAnUnknownSubcommandOfAGroupIsAUsageError(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, util.ExitUsage, util.ClassifyError(err).Code())
 	assert.Contains(t, err.Error(), `unknown command "bogus"`)
+}
+
+func TestUserAgentCarriesTheStampedVersion(t *testing.T) {
+	platform := " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+
+	Command()
+	assert.Equal(t, "datumctl-alb/dev"+platform, util.UserAgent())
+
+	t.Cleanup(func() {
+		Version = "dev"
+		Command()
+	})
+	Version = "v0.37.0"
+	Command()
+	assert.Equal(t, "datumctl-alb/v0.37.0"+platform, util.UserAgent())
+
+	Version = "v0.37.0 (dirty)"
+	Command()
+	assert.Equal(t, "datumctl-alb/v0.37.0dirty"+platform, util.UserAgent())
+
+	Version = ""
+	Command()
+	assert.Equal(t, "datumctl-alb/dev"+platform, util.UserAgent())
 }

@@ -91,7 +91,7 @@ func newKnowledgeHandler() (*mcpserver.KnowledgeHandler, error) {
 }
 
 func depsFromRequest(r *http.Request, baseConfig *rest.Config) networkagent.DepsFor {
-	callerConfig := mcpserver.CallerConfig(r, baseConfig, serverName)
+	callerConfig := mcpserver.CallerConfig(r, baseConfig, mcpserver.UserAgent(serverName, version, serverVersion))
 
 	return func(context.Context) (networkagent.ToolDeps, error) {
 		cfg, err := callerConfig()

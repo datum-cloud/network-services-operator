@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
@@ -55,10 +56,11 @@ func TestFlattenLokiStreams(t *testing.T) {
 func TestQueryLogs(t *testing.T) {
 	t.Parallel()
 
-	var gotQuery string
+	var gotQuery, gotUserAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, O11yLogsQueryRangePath, r.URL.Path)
 		gotQuery = r.URL.Query().Get("query")
+		gotUserAgent = r.Header.Get("User-Agent")
 		_ = json.NewEncoder(w).Encode(LokiQueryRangeResponse{
 			Status: "success",
 			Data: struct {
@@ -86,6 +88,14 @@ func TestQueryLogs(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, `{route_name=~"httproute/[^/]+/my-app/.*"}`, gotQuery)
 	assert.Equal(t, "GET", entries[0].Labels["method"])
+	assert.Equal(t, "datumctl-alb/dev ("+runtime.GOOS+"/"+runtime.GOARCH+")", gotUserAgent)
+
+	// A server reading logs through its own config is recorded as itself, not
+	// as the plugin.
+	cfg.UserAgent = "datum-alb-mcp/v1.2.3 (linux/amd64)"
+	_, err = QueryLogs(context.Background(), cfg, LogsQuery{Query: `{route_name=~"x"}`})
+	require.NoError(t, err)
+	assert.Equal(t, "datum-alb-mcp/v1.2.3 (linux/amd64)", gotUserAgent)
 }
 
 func TestQueryLogsForbidden(t *testing.T) {

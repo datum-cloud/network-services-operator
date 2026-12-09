@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.datum.net/network-services-operator/internal/cmd/alb/plugincli"
+	"go.datum.net/network-services-operator/internal/cmd/alb/util"
 )
 
 const short = "Manage Application Load Balancers on Datum Cloud"
@@ -17,6 +18,8 @@ var newClient = plugincli.NewClient
 var ensureEntitlement = plugincli.EnsureNetworkingEntitlement
 
 func Command() *cobra.Command {
+	util.SetVersion(Version)
+
 	root := plugincli.NewRoot("alb", short, func(cmd *cobra.Command) error {
 		return ensureEntitlement(cmd.Context(), plugincli.ProjectFromCmd(cmd), cmd.InOrStdin(), cmd.ErrOrStderr())
 	})

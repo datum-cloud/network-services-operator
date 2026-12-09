@@ -104,7 +104,7 @@ func newKnowledgeHandler() (*mcpserver.KnowledgeHandler, error) {
 // depsFromRequest returns a DepsFor that resolves the caller's identity and
 // project from r.
 func depsFromRequest(r *http.Request, baseConfig *rest.Config) agent.DepsFor {
-	callerConfig := mcpserver.CallerConfig(r, baseConfig, serverName)
+	callerConfig := mcpserver.CallerConfig(r, baseConfig, mcpserver.UserAgent(serverName, version, serverVersion))
 
 	return func(context.Context) (agent.ToolDeps, error) {
 		cfg, err := callerConfig()

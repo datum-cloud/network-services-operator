@@ -1,3 +1,4 @@
+import { ConnectClientsCard } from './connect-clients-card';
 import { DetailCard, DetailList } from './detail-card';
 import { groupByRegion, NetworkResources, regionStatus, type RegionGroup } from './network-resources';
 import { StatusBadge } from './status-badge';
@@ -187,6 +188,7 @@ export function NetworkOverview({
     <div className="flex flex-col gap-6" data-testid="networking-plugin-network-overview">
       <HealthStrip network={network} groups={groups} loading={loading} />
       <NetworkResources projectId={projectId} networkName={network.name} metricsHref={metricsHref} />
+      <ConnectClientsCard projectId={projectId} networkName={network.name} />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <GeneralCard network={network} />
         <IPConfigurationCard network={network} />

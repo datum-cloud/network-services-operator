@@ -93,7 +93,7 @@ Outside the portal, ALBs are raw YAML, and that YAML is the wrong unit of work.
 | Host override | rule-level `RequestHeaderModifier` set `Host` |
 | Other request headers | same filter; portal may treat extra names as `advanced` |
 | Traffic protection | TPP targeting `Gateway/{proxy name}` |
-| Basic auth | Envoy `SecurityPolicy` + Secret `{name}-basic-auth` (`{SHA}` htpasswd) |
+| Basic auth | Envoy `SecurityPolicy` targeting `HTTPRoute/{proxy name}` + Secret `{name}-basic-auth` (`{SHA}` htpasswd). Never the Gateway: the certificate challenge route lives there |
 
 The user never names the Gateway. Endpoint, connector, instance, and
 networkService are mutually exclusive **on one backend entry**. A route may

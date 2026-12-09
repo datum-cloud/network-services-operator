@@ -150,7 +150,7 @@ func BuildSecurityPolicy(proxyName, displayName string) *envoygatewayv1alpha1.Se
 				TargetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{{
 					LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{
 						Group: gatewayv1.GroupName,
-						Kind:  gatewayv1.Kind(gatewayKind),
+						Kind:  gatewayv1.Kind(httpRouteKind),
 						Name:  gatewayv1.ObjectName(proxyName),
 					},
 				}},

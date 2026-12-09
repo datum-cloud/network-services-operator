@@ -73,7 +73,7 @@ func ensureDownstreamClientTrafficPolicy(
 			PolicyTargetReferences: envoygatewayv1alpha1.PolicyTargetReferences{TargetRefs: targets},
 			HTTP2:                  traffic.HTTP2.DeepCopy(),
 			HTTP3:                  traffic.HTTP3.DeepCopy(),
-			TLS:                    clientTLSSettings(traffic.ALPNProtocols),
+			TLS:                    clientTLSSettings(traffic),
 		}
 		return controllerutil.SetControllerReference(gateway, policy, cl.Scheme())
 	})
@@ -83,14 +83,18 @@ func ensureDownstreamClientTrafficPolicy(
 	return nil
 }
 
-// clientTLSSettings carries only the ALPN protocols. An empty list would turn
-// ALPN off, so nothing is written unless protocols are listed.
-func clientTLSSettings(protocols []envoygatewayv1alpha1.ALPNProtocol) *envoygatewayv1alpha1.ClientTLSSettings {
-	if len(protocols) == 0 {
+// clientTLSSettings carries only the ALPN protocols and ECDH curves. An empty
+// ALPN list would turn ALPN off, so each field is written only when listed, and
+// no TLS block is written when neither is.
+func clientTLSSettings(traffic config.DownstreamClientTrafficConfig) *envoygatewayv1alpha1.ClientTLSSettings {
+	if len(traffic.ALPNProtocols) == 0 && len(traffic.ECDHCurves) == 0 {
 		return nil
 	}
 	return &envoygatewayv1alpha1.ClientTLSSettings{
-		TLSSettings: envoygatewayv1alpha1.TLSSettings{ALPNProtocols: slices.Clone(protocols)},
+		TLSSettings: envoygatewayv1alpha1.TLSSettings{
+			ALPNProtocols: slices.Clone(traffic.ALPNProtocols),
+			ECDHCurves:    slices.Clone(traffic.ECDHCurves),
+		},
 	}
 }
 

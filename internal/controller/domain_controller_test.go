@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -2203,6 +2204,7 @@ func TestRegistration_RefreshAttemptRecordedDespiteConcurrentWrite(t *testing.T)
 		WithStatusSubresource(dom).
 		Build()
 
+	lookups := 0
 	r := &DomainReconciler{
 		mgr: &fakeMockManager{cl: cl},
 		Config: config.NetworkServicesOperator{
@@ -2215,6 +2217,7 @@ func TestRegistration_RefreshAttemptRecordedDespiteConcurrentWrite(t *testing.T)
 		timeNow: func() time.Time { return now },
 		registryClient: &fakeRegistryClient{
 			lookupDomain: func(ctx context.Context, domain string, opts registrydata.LookupOptions) (*registrydata.DomainResult, error) {
+				lookups++
 				current := &networkingv1alpha.Domain{}
 				if err := cl.Get(ctx, client.ObjectKeyFromObject(dom), current); err != nil {
 					return nil, err
@@ -2228,11 +2231,78 @@ func TestRegistration_RefreshAttemptRecordedDespiteConcurrentWrite(t *testing.T)
 		},
 	}
 
-	_, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: "test", Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(dom)}})
+	req := mcreconcile.Request{ClusterName: "test", Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(dom)}}
+	res, err := r.Reconcile(context.Background(), req)
 	assert.NoError(t, err)
+	assert.Equal(t, conflictRequeueInterval, res.RequeueAfter, "a conflicting status write should requeue")
 
 	got := &networkingv1alpha.Domain{}
 	assert.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(dom), got))
 	assert.True(t, got.Status.Registration.LastRefreshAttempt.Time.Equal(now), "the refresh attempt should be recorded")
 	assert.Equal(t, "true", got.Labels["touched"])
+
+	_, err = r.Reconcile(context.Background(), req)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, lookups, "the retry should not force another lookup")
+}
+
+func TestRegistration_ConcurrentStatusWriteIsKept(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = scheme.AddToScheme(s)
+	_ = networkingv1alpha.AddToScheme(s)
+
+	now := time.Date(2025, 11, 14, 12, 0, 0, 0, time.UTC)
+
+	dom := newDomain("default", "external-status-write")
+	dom.Spec.DomainName = exampleDomain
+	desired := metav1.NewTime(now)
+	dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+	dom.Status.Verification = &networkingv1alpha.DomainVerificationStatus{
+		NextVerificationAttempt: metav1.NewTime(now.Add(time.Hour)),
+	}
+	dom.Status.Registration = &networkingv1alpha.Registration{
+		LastRefreshAttempt: metav1.NewTime(now.Add(-time.Hour)),
+		NextRefreshAttempt: metav1.NewTime(now.Add(time.Hour)),
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(s).
+		WithIndex(newUnstructuredForGVK(dnsZoneGVK), "status.domainRef.name", dnsZoneDomainRefNameIndex).
+		WithObjects(dom).
+		WithStatusSubresource(dom).
+		Build()
+
+	r := &DomainReconciler{
+		mgr: &fakeMockManager{cl: cl},
+		Config: config.NetworkServicesOperator{
+			DomainRegistration: config.DomainRegistrationConfig{
+				LookupTimeout:   &metav1.Duration{Duration: 3 * time.Second},
+				RefreshInterval: &metav1.Duration{Duration: 24 * time.Hour},
+				RetryBackoff:    &metav1.Duration{Duration: time.Minute},
+			},
+		},
+		timeNow: func() time.Time { return now },
+		registryClient: &fakeRegistryClient{
+			lookupDomain: func(ctx context.Context, domain string, opts registrydata.LookupOptions) (*registrydata.DomainResult, error) {
+				patch := []byte(`{"status":{"conditions":[{"type":"Verified","status":"True","reason":"Test","message":"test","lastTransitionTime":"2025-02-24T23:59:09Z"}]}}`)
+				target := &networkingv1alpha.Domain{ObjectMeta: metav1.ObjectMeta{Namespace: dom.Namespace, Name: dom.Name}}
+				if err := cl.Status().Patch(ctx, target, client.RawPatch(types.MergePatchType, patch)); err != nil {
+					return nil, err
+				}
+				return &registrydata.DomainResult{Registration: &networkingv1alpha.Registration{Domain: exampleDomain}}, nil
+			},
+		},
+	}
+
+	res, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: "test", Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(dom)}})
+	assert.NoError(t, err)
+	assert.Equal(t, conflictRequeueInterval, res.RequeueAfter)
+
+	got := &networkingv1alpha.Domain{}
+	assert.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(dom), got))
+	verified := apimeta.FindStatusCondition(got.Status.Conditions, networkingv1alpha.DomainConditionVerified)
+	if assert.NotNil(t, verified) {
+		assert.Equal(t, metav1.ConditionTrue, verified.Status, "a status write made during the lookup must not be overwritten")
+	}
+	assert.True(t, got.Status.Registration.LastRefreshAttempt.Time.Equal(now), "the refresh attempt should still be recorded")
 }

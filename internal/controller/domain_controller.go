@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,10 +18,12 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/net/publicsuffix"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,7 +80,7 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	logger.V(1).Info("reconciling domain")
 	defer logger.V(1).Info("reconcile complete")
 
-	original := domain.DeepCopy()
+	origStatus := domain.Status.DeepCopy()
 
 	// Validate domain is registrable (eTLD+1 present and not a public suffix only)
 	validCond := conditionutil.FindStatusConditionOrDefault(domain.Status.Conditions, &metav1.Condition{
@@ -111,8 +114,8 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 
 	// Persist and short-circuit if invalid
 	if validCond.Status == metav1.ConditionFalse {
-		if !equality.Semantic.DeepEqual(original.Status, domain.Status) {
-			if err := cl.GetClient().Status().Patch(ctx, domain, client.MergeFrom(original)); err != nil {
+		if !equality.Semantic.DeepEqual(*origStatus, domain.Status) {
+			if err := cl.GetClient().Status().Update(ctx, domain); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed updating domain status: %w", err)
 			}
 		}
@@ -126,9 +129,15 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	nextRegistration := r.reconcileRegistration(ctx, domain, apex)
 
 	// Persist status if changed
-	if !equality.Semantic.DeepEqual(original.Status, domain.Status) {
-		if err := cl.GetClient().Status().Patch(ctx, domain, client.MergeFrom(original)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed updating domain status: %w", err)
+	if !equality.Semantic.DeepEqual(*origStatus, domain.Status) {
+		if err := cl.GetClient().Status().Update(ctx, domain); err != nil {
+			if !apierrors.IsConflict(err) {
+				return ctrl.Result{}, fmt.Errorf("failed updating domain status: %w", err)
+			}
+			if err := recordRegistrationAttempt(ctx, cl.GetClient(), domain, origStatus.Registration); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: conflictRequeueInterval}, nil
 		}
 	}
 
@@ -691,6 +700,29 @@ func (r *DomainReconciler) reconcileRegistration(ctx context.Context, d *network
 	next := now.Add(wait.Jitter(interval, r.Config.DomainRegistration.JitterMaxFactor))
 	st.Registration.NextRefreshAttempt = metav1.NewTime(next)
 	return next
+}
+
+func recordRegistrationAttempt(ctx context.Context, c client.Client, domain *networkingv1alpha.Domain, previous *networkingv1alpha.Registration) error {
+	if domain.Status.Registration == nil {
+		return nil
+	}
+	attempt := domain.Status.Registration.LastRefreshAttempt
+	if attempt.IsZero() || (previous != nil && previous.LastRefreshAttempt.Equal(&attempt)) {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{
+		"status": map[string]any{
+			"registration": map[string]any{"lastRefreshAttempt": attempt},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	target := &networkingv1alpha.Domain{ObjectMeta: metav1.ObjectMeta{Namespace: domain.Namespace, Name: domain.Name}}
+	if err := c.Status().Patch(ctx, target, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return client.IgnoreNotFound(fmt.Errorf("failed recording registration refresh attempt: %w", err))
+	}
+	return nil
 }
 
 func requestedRegistrationRefresh(desired *metav1.Time, previousAttempt time.Time) time.Time {

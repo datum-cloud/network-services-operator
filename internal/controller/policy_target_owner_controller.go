@@ -25,7 +25,10 @@ import (
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 )
 
-const policyTargetOwnerControllerName = "policy-target-owner"
+const (
+	policyTargetOwnerControllerName = "policy-target-owner"
+	basicAuthSecretSuffix           = "-basic-auth"
+)
 
 var envoySecurityPolicyGVK = schema.GroupVersionKind{Group: groupEnvoyGateway, Version: versionV1Alpha1, Kind: "SecurityPolicy"}
 
@@ -205,7 +208,7 @@ func basicAuthUsersSecret(policy *unstructured.Unstructured) (string, bool) {
 	spec, _ := policy.Object["spec"].(map[string]any)
 	users := mapField(mapField(spec, "basicAuth"), "users")
 	name, _ := users[jsonKeyName].(string)
-	if name == "" {
+	if name != policy.GetName()+basicAuthSecretSuffix {
 		return "", false
 	}
 	if namespace, _ := users[jsonKeyNamespace].(string); namespace != "" && namespace != policy.GetNamespace() {
@@ -249,25 +252,25 @@ func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string,
 }
 
 func basicAuthSecretOwnerReferences(existing []metav1.OwnerReference, users []*unstructured.Unstructured, policies map[string]*unstructured.Unstructured) []metav1.OwnerReference {
-	using := sets.New[string]()
+	using := sets.New[types.UID]()
 	for _, policy := range users {
-		using.Insert(policy.GetName())
+		using.Insert(policy.GetUID())
 	}
-	held := sets.New[string]()
+	held := sets.New[types.UID]()
 
 	owners := make([]metav1.OwnerReference, 0, len(existing)+len(users))
 	for _, owner := range existing {
 		if isSecurityPolicyOwner(owner) {
-			if policy, ok := policies[owner.Name]; ok && policy.GetUID() == owner.UID && !using.Has(owner.Name) {
+			if policy, ok := policies[owner.Name]; ok && policy.GetUID() == owner.UID && !using.Has(owner.UID) {
 				continue
 			}
-			held.Insert(owner.Name)
+			held.Insert(owner.UID)
 		}
 		owners = append(owners, owner)
 	}
 
 	for _, policy := range users {
-		if held.Has(policy.GetName()) {
+		if held.Has(policy.GetUID()) {
 			continue
 		}
 		owners = append(owners, metav1.OwnerReference{

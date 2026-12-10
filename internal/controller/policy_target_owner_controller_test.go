@@ -214,16 +214,17 @@ func TestPolicyTargetOwner_AdoptsTargetCreatedLater(t *testing.T) {
 }
 
 func TestPolicyTargetOwner_BasicAuth(t *testing.T) {
-	t.Run("security policy owned by its gateway and secret owned by the policy", func(t *testing.T) {
-		cl := fake.NewClientBuilder().
-			WithScheme(policyOwnerTestScheme(t)).
-			WithObjects(
-				ownerTestGateway("web", "gw-uid"),
-				ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
-				ownerTestSecret("web-basic-auth"),
-				ownerTestSecret("unrelated"),
-			).
-			Build()
+	newClient := func(t *testing.T, objects ...client.Object) client.Client {
+		return fake.NewClientBuilder().WithScheme(policyOwnerTestScheme(t)).WithObjects(objects...).Build()
+	}
+
+	t.Run("security policy owned by its gateway and its secret owned by the policy", func(t *testing.T) {
+		cl := newClient(t,
+			ownerTestGateway("web", "gw-uid"),
+			ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
+			ownerTestSecret("web-basic-auth"),
+			ownerTestSecret("unrelated"),
+		)
 
 		reconcilePolicyOwners(t, cl)
 
@@ -232,65 +233,79 @@ func TestPolicyTargetOwner_BasicAuth(t *testing.T) {
 		assert.Empty(t, getSecretOwners(t, cl, "unrelated"))
 	})
 
-	t.Run("secret shared by two policies is owned by both", func(t *testing.T) {
-		cl := fake.NewClientBuilder().
-			WithScheme(policyOwnerTestScheme(t)).
-			WithObjects(
-				ownerTestSecurityPolicy("a", "a", "shared"),
-				ownerTestSecurityPolicy("b", "b", "shared"),
-				ownerTestSecret("shared"),
-			).
-			Build()
+	t.Run("secret survives a policy recreated under the same name", func(t *testing.T) {
+		cl := newClient(t,
+			ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
+			ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "previous-web-uid")),
+		)
 
 		reconcilePolicyOwners(t, cl)
 
-		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("a", "a-uid"), securityPolicyOwner("b", "b-uid")}, getSecretOwners(t, cl, "shared"))
+		assert.Contains(t, getSecretOwners(t, cl, "web-basic-auth"), securityPolicyOwner("web", "web-uid"), "the live policy using the secret must own it")
 	})
 
-	t.Run("secret released by a policy that stops using it", func(t *testing.T) {
-		cl := fake.NewClientBuilder().
-			WithScheme(policyOwnerTestScheme(t)).
-			WithObjects(
-				ownerTestSecurityPolicy("web", "web", "web-basic-auth-v2"),
-				ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "web-uid")),
-				ownerTestSecret("web-basic-auth-v2"),
-			).
-			Build()
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Empty(t, getSecretOwners(t, cl, "web-basic-auth"))
-		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("web", "web-uid")}, getSecretOwners(t, cl, "web-basic-auth-v2"))
-	})
-
-	t.Run("secret keeps the owner of a deleted policy so it is collected", func(t *testing.T) {
-		cl := fake.NewClientBuilder().
-			WithScheme(policyOwnerTestScheme(t)).
-			WithObjects(
-				ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
-				ownerTestSecret("old-basic-auth", securityPolicyOwner("old", "old-uid")),
-				ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "previous-web-uid")),
-			).
-			Build()
+	t.Run("secret of a deleted policy keeps its owner so it is collected", func(t *testing.T) {
+		cl := newClient(t, ownerTestSecret("old-basic-auth", securityPolicyOwner("old", "old-uid")))
 
 		reconcilePolicyOwners(t, cl)
 
 		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("old", "old-uid")}, getSecretOwners(t, cl, "old-basic-auth"))
-		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("web", "previous-web-uid")}, getSecretOwners(t, cl, "web-basic-auth"))
+	})
+
+	t.Run("secret released by a policy that stops using it", func(t *testing.T) {
+		cl := newClient(t,
+			ownerTestSecurityPolicy("web", "web", ""),
+			ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "web-uid")),
+		)
+
+		reconcilePolicyOwners(t, cl)
+
+		assert.Empty(t, getSecretOwners(t, cl, "web-basic-auth"))
+	})
+
+	t.Run("secret not named for the policy is not adopted", func(t *testing.T) {
+		cl := newClient(t,
+			ownerTestSecurityPolicy("a", "a", "shared-credentials"),
+			ownerTestSecurityPolicy("b", "b", "a-basic-auth"),
+			ownerTestSecret("shared-credentials"),
+			ownerTestSecret("a-basic-auth"),
+		)
+
+		reconcilePolicyOwners(t, cl)
+
+		assert.Empty(t, getSecretOwners(t, cl, "shared-credentials"))
+		assert.Empty(t, getSecretOwners(t, cl, "a-basic-auth"))
 	})
 
 	t.Run("secret in another namespace is not adopted", func(t *testing.T) {
 		policy := ownerTestSecurityPolicy("web", "web", "web-basic-auth")
 		policy.Object["spec"].(map[string]any)["basicAuth"] = map[string]any{"users": map[string]any{"name": "web-basic-auth", "namespace": "other"}}
-		cl := fake.NewClientBuilder().
-			WithScheme(policyOwnerTestScheme(t)).
-			WithObjects(policy, ownerTestSecret("web-basic-auth")).
-			Build()
+		cl := newClient(t, policy, ownerTestSecret("web-basic-auth"))
 
 		reconcilePolicyOwners(t, cl)
 
 		assert.Empty(t, getSecretOwners(t, cl, "web-basic-auth"))
 	})
+}
+
+func TestPolicyTargetOwner_PolicyOutlivesOneOfTwoTargets(t *testing.T) {
+	policy := ownerTestTPP(nil, ownerTestTarget(KindGateway, "a"), ownerTestTarget(KindGateway, "b"))
+	gatewayA := ownerTestGateway("a", "a-uid")
+	cl := fake.NewClientBuilder().
+		WithScheme(policyOwnerTestScheme(t)).
+		WithObjects(policy, gatewayA, ownerTestGateway("b", "b-uid")).
+		Build()
+
+	reconcilePolicyOwners(t, cl)
+	want := []metav1.OwnerReference{gatewayOwner("a", "a-uid"), gatewayOwner("b", "b-uid")}
+	assert.Equal(t, want, getTPPOwners(t, cl, "web"))
+
+	require.NoError(t, cl.Delete(context.Background(), gatewayA))
+	reconcilePolicyOwners(t, cl)
+
+	owners := getTPPOwners(t, cl, "web")
+	assert.Equal(t, want, owners, "the policy keeps an owner for the target that is still there")
+	assert.Contains(t, owners, gatewayOwner("b", "b-uid"))
 }
 
 func TestPolicyTargetOwner_SkipsDownstreamNamespaces(t *testing.T) {

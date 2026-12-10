@@ -167,6 +167,19 @@ func TestPolicyTargetOwner_TrafficProtectionPolicy(t *testing.T) {
 			want:    []metav1.OwnerReference{proxyOwner, gatewayOwner("web", "gw-uid")},
 		},
 		{
+			name:    "owned by every gateway it targets",
+			objects: []client.Object{ownerTestGateway("a", "a-uid"), ownerTestGateway("b", "b-uid")},
+			policy:  ownerTestTPP(nil, ownerTestTarget(KindGateway, "a"), ownerTestTarget(KindGateway, "b")),
+			want:    []metav1.OwnerReference{gatewayOwner("a", "a-uid"), gatewayOwner("b", "b-uid")},
+		},
+		{
+			name:    "keeps the live target when one of two is deleted",
+			objects: []client.Object{ownerTestGateway("b", "b-uid")},
+			policy: ownerTestTPP([]metav1.OwnerReference{gatewayOwner("a", "a-uid"), gatewayOwner("b", "b-uid")},
+				ownerTestTarget(KindGateway, "a"), ownerTestTarget(KindGateway, "b")),
+			want: []metav1.OwnerReference{gatewayOwner("a", "a-uid"), gatewayOwner("b", "b-uid")},
+		},
+		{
 			name: "not owned by a gateway being deleted",
 			objects: []client.Object{func() client.Object {
 				gw := ownerTestGateway("web", "gw-uid")

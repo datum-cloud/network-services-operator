@@ -37,6 +37,8 @@ import (
 	dnsutil "go.datum.net/network-services-operator/internal/util/dns"
 )
 
+const registrationRefreshFloor = 5 * time.Minute
+
 // DomainReconciler reconciles a Domain object
 type DomainReconciler struct {
 	mgr    mcmanager.Manager
@@ -75,7 +77,7 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	logger.V(1).Info("reconciling domain")
 	defer logger.V(1).Info("reconcile complete")
 
-	origStatus := domain.Status.DeepCopy()
+	original := domain.DeepCopy()
 
 	// Validate domain is registrable (eTLD+1 present and not a public suffix only)
 	validCond := conditionutil.FindStatusConditionOrDefault(domain.Status.Conditions, &metav1.Condition{
@@ -109,8 +111,8 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 
 	// Persist and short-circuit if invalid
 	if validCond.Status == metav1.ConditionFalse {
-		if !equality.Semantic.DeepEqual(*origStatus, domain.Status) {
-			if err := cl.GetClient().Status().Update(ctx, domain); err != nil {
+		if !equality.Semantic.DeepEqual(original.Status, domain.Status) {
+			if err := cl.GetClient().Status().Patch(ctx, domain, client.MergeFrom(original)); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed updating domain status: %w", err)
 			}
 		}
@@ -124,8 +126,8 @@ func (r *DomainReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	nextRegistration := r.reconcileRegistration(ctx, domain, apex)
 
 	// Persist status if changed
-	if !equality.Semantic.DeepEqual(*origStatus, domain.Status) {
-		if err := cl.GetClient().Status().Update(ctx, domain); err != nil {
+	if !equality.Semantic.DeepEqual(original.Status, domain.Status) {
+		if err := cl.GetClient().Status().Patch(ctx, domain, client.MergeFrom(original)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed updating domain status: %w", err)
 		}
 	}
@@ -616,32 +618,20 @@ func (r *DomainReconciler) reconcileRegistration(ctx context.Context, d *network
 		st.Registration = &networkingv1alpha.Registration{}
 	}
 
-	// Compute desired-based behavior and candidate wake
-	var candidateWake time.Time
-	expedite := false
-	if d.Spec.DesiredRegistrationRefreshAttempt != nil {
-		desired := d.Spec.DesiredRegistrationRefreshAttempt.Time
-		// Pending desired if we haven't attempted since desired
-		desiredPending := (st.Registration.LastRefreshAttempt.IsZero() || st.Registration.LastRefreshAttempt.Time.Before(desired))
-		// Expedite when desired time is now or in the past AND it's still pending.
-		if !desired.IsZero() && !desired.After(now) && desiredPending {
-			expedite = true
-			logger.Info("expediting registration refresh per spec.desiredRegistrationRefreshAttempt", "desired", desired)
-		} else if desiredPending && desired.After(now) {
-			// Use desired future time as a wake candidate.
-			candidateWake = desired
-		}
+	previousAttempt := st.Registration.LastRefreshAttempt.Time
+	requestedAt := requestedRegistrationRefresh(d.Spec.DesiredRegistrationRefreshAttempt, previousAttempt)
+	expedite := !requestedAt.IsZero() && !requestedAt.After(now)
+	if expedite {
+		logger.Info("expediting registration refresh per spec.desiredRegistrationRefreshAttempt", "desired", d.Spec.DesiredRegistrationRefreshAttempt.Time)
 	}
-	// Consider NextRefreshAttempt as another wake candidate when in the future
-	if !st.Registration.NextRefreshAttempt.IsZero() && st.Registration.NextRefreshAttempt.After(now) && !expedite {
-		nra := st.Registration.NextRefreshAttempt.Time
-		if candidateWake.IsZero() || nra.Before(candidateWake) {
-			candidateWake = nra
+
+	nextScheduled := st.Registration.NextRefreshAttempt.Time
+	scheduledDue := nextScheduled.IsZero() || !nextScheduled.After(now)
+	if !expedite && !scheduledDue {
+		if !requestedAt.IsZero() && requestedAt.Before(nextScheduled) {
+			return requestedAt
 		}
-	}
-	// If we have a future candidate wake and we're not expediting, return the soonest wake without attempting now.
-	if !candidateWake.IsZero() && candidateWake.After(now) && !expedite {
-		return candidateWake
+		return nextScheduled
 	}
 
 	// Indicate the time of the last refresh attempt (which is now)
@@ -654,7 +644,7 @@ func (r *DomainReconciler) reconcileRegistration(ctx context.Context, d *network
 	defer cancel()
 
 	// Registry data lookup (RDAP/WHOIS/DNS + caching + rate limiting)
-	opts := registrydata.LookupOptions{ForceRefresh: expedite}
+	opts := registrydata.LookupOptions{ForceRefresh: expedite && !previousAttempt.IsZero()}
 	res, lookupErr := r.registryClient.LookupDomain(ctxLookup, d.Spec.DomainName, opts)
 	var nsLookupErr *registrydata.NameserverLookupError
 	nameserversUnknown := errors.As(lookupErr, &nsLookupErr)
@@ -701,6 +691,22 @@ func (r *DomainReconciler) reconcileRegistration(ctx context.Context, d *network
 	next := now.Add(wait.Jitter(interval, r.Config.DomainRegistration.JitterMaxFactor))
 	st.Registration.NextRefreshAttempt = metav1.NewTime(next)
 	return next
+}
+
+func requestedRegistrationRefresh(desired *metav1.Time, previousAttempt time.Time) time.Time {
+	if desired == nil || desired.IsZero() {
+		return time.Time{}
+	}
+	if previousAttempt.IsZero() {
+		return desired.Time
+	}
+	if !previousAttempt.Before(desired.Time) {
+		return time.Time{}
+	}
+	if floor := previousAttempt.Add(registrationRefreshFloor); floor.After(desired.Time) {
+		return floor
+	}
+	return desired.Time
 }
 
 func registeredApex(name string) (string, error) {

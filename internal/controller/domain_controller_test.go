@@ -1995,3 +1995,244 @@ func TestRegistration_NameserverLookupError_KeepsLastKnownNameservers(t *testing
 		assert.Equal(t, now.Add(time.Hour), got.Status.Registration.NextRefreshAttempt.Time)
 	}
 }
+
+func TestRegistration_DesiredRefreshAttempt_Floor(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = scheme.AddToScheme(s)
+	_ = networkingv1alpha.AddToScheme(s)
+
+	start := time.Date(2025, 11, 14, 12, 0, 0, 0, time.UTC)
+	refreshInterval := 24 * time.Hour
+
+	type lookupRecorder struct {
+		calls  int
+		forced []bool
+	}
+
+	newReconciler := func(cl client.Client, now time.Time, rec *lookupRecorder) *DomainReconciler {
+		return &DomainReconciler{
+			mgr: &fakeMockManager{cl: cl},
+			Config: config.NetworkServicesOperator{
+				DomainRegistration: config.DomainRegistrationConfig{
+					LookupTimeout:   &metav1.Duration{Duration: 3 * time.Second},
+					RefreshInterval: &metav1.Duration{Duration: refreshInterval},
+					JitterMaxFactor: 0.0,
+					RetryBackoff:    &metav1.Duration{Duration: time.Minute},
+				},
+			},
+			timeNow: func() time.Time { return now },
+			registryClient: &fakeRegistryClient{
+				lookupDomain: func(ctx context.Context, domain string, opts registrydata.LookupOptions) (*registrydata.DomainResult, error) {
+					rec.calls++
+					rec.forced = append(rec.forced, opts.ForceRefresh)
+					return &registrydata.DomainResult{Registration: &networkingv1alpha.Registration{Domain: exampleDomain}}, nil
+				},
+			},
+		}
+	}
+
+	verified := metav1.Condition{
+		Type:               networkingv1alpha.DomainConditionVerified,
+		Status:             metav1.ConditionTrue,
+		Reason:             networkingv1alpha.DomainReasonVerified,
+		Message:            "verified for test",
+		LastTransitionTime: metav1.Now(),
+	}
+
+	newClient := func(dom *networkingv1alpha.Domain) client.Client {
+		return fake.NewClientBuilder().
+			WithScheme(s).
+			WithIndex(newUnstructuredForGVK(dnsZoneGVK), "status.domainRef.name", dnsZoneDomainRefNameIndex).
+			WithObjects(dom).
+			WithStatusSubresource(dom).
+			Build()
+	}
+
+	reconcileAt := func(t *testing.T, cl client.Client, dom *networkingv1alpha.Domain, now time.Time, rec *lookupRecorder) ctrl.Result {
+		t.Helper()
+		res, err := newReconciler(cl, now, rec).Reconcile(context.Background(), mcreconcile.Request{ClusterName: "test", Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(dom)}})
+		assert.NoError(t, err)
+		return res
+	}
+
+	setDesired := func(t *testing.T, cl client.Client, dom *networkingv1alpha.Domain, desired *metav1.Time) {
+		t.Helper()
+		got := &networkingv1alpha.Domain{}
+		assert.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(dom), got))
+		got.Spec.DesiredRegistrationRefreshAttempt = desired
+		assert.NoError(t, cl.Update(context.Background(), got))
+	}
+
+	t.Run("clearing and setting the request again cannot refresh inside the floor", func(t *testing.T) {
+		dom := newDomain("default", "clear-and-set")
+		dom.Spec.DomainName = exampleDomain
+		dom.Status.Conditions = append(dom.Status.Conditions, verified)
+		dom.Status.Registration = &networkingv1alpha.Registration{
+			LastRefreshAttempt: metav1.NewTime(start.Add(-time.Hour)),
+			NextRefreshAttempt: metav1.NewTime(start.Add(refreshInterval)),
+		}
+		cl := newClient(dom)
+		rec := &lookupRecorder{}
+
+		first := metav1.NewTime(start)
+		setDesired(t, cl, dom, &first)
+		reconcileAt(t, cl, dom, start, rec)
+		assert.Equal(t, 1, rec.calls, "the first request should refresh")
+		assert.Equal(t, []bool{true}, rec.forced)
+
+		for i := 1; i <= 4; i++ {
+			now := start.Add(time.Duration(i) * 30 * time.Second)
+			setDesired(t, cl, dom, nil)
+			reconcileAt(t, cl, dom, now, rec)
+			again := metav1.NewTime(now)
+			setDesired(t, cl, dom, &again)
+			res := reconcileAt(t, cl, dom, now, rec)
+			assert.Equal(t, 1, rec.calls, "a request inside the floor should not refresh")
+			assert.InDelta(t, start.Add(registrationRefreshFloor).Sub(now).Seconds(), res.RequeueAfter.Seconds(), 1, "the request should wake at the floor")
+		}
+
+		reconcileAt(t, cl, dom, start.Add(registrationRefreshFloor), rec)
+		assert.Equal(t, 2, rec.calls, "the deferred request should refresh once the floor passes")
+		assert.Equal(t, []bool{true, true}, rec.forced)
+
+		got := &networkingv1alpha.Domain{}
+		assert.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(dom), got))
+		assert.True(t, got.Status.Registration.LastRefreshAttempt.Time.Equal(start.Add(registrationRefreshFloor)))
+	})
+
+	t.Run("a request dated in the future inside the floor waits for the floor", func(t *testing.T) {
+		last := start.Add(-time.Minute)
+		dom := newDomain("default", "future-inside-floor")
+		dom.Spec.DomainName = exampleDomain
+		dom.Status.Conditions = append(dom.Status.Conditions, verified)
+		desired := metav1.NewTime(start.Add(time.Minute))
+		dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+		dom.Status.Registration = &networkingv1alpha.Registration{
+			LastRefreshAttempt: metav1.NewTime(last),
+			NextRefreshAttempt: metav1.NewTime(last.Add(refreshInterval)),
+		}
+		cl := newClient(dom)
+		rec := &lookupRecorder{}
+
+		res := reconcileAt(t, cl, dom, start.Add(2*time.Minute), rec)
+		assert.Equal(t, 0, rec.calls)
+		assert.Equal(t, 2*time.Minute, res.RequeueAfter)
+	})
+
+	t.Run("a request after the floor refreshes immediately", func(t *testing.T) {
+		last := start.Add(-10 * time.Minute)
+		dom := newDomain("default", "after-floor")
+		dom.Spec.DomainName = exampleDomain
+		dom.Status.Conditions = append(dom.Status.Conditions, verified)
+		desired := metav1.NewTime(start)
+		dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+		dom.Status.Registration = &networkingv1alpha.Registration{
+			LastRefreshAttempt: metav1.NewTime(last),
+			NextRefreshAttempt: metav1.NewTime(last.Add(refreshInterval)),
+		}
+		cl := newClient(dom)
+		rec := &lookupRecorder{}
+
+		reconcileAt(t, cl, dom, start, rec)
+		assert.Equal(t, 1, rec.calls)
+		assert.Equal(t, []bool{true}, rec.forced)
+	})
+
+	t.Run("a scheduled refresh still runs inside the floor", func(t *testing.T) {
+		last := start.Add(-time.Minute)
+		dom := newDomain("default", "scheduled-inside-floor")
+		dom.Spec.DomainName = exampleDomain
+		dom.Status.Conditions = append(dom.Status.Conditions, verified)
+		desired := metav1.NewTime(start.Add(-10 * time.Second))
+		dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+		dom.Status.Registration = &networkingv1alpha.Registration{
+			LastRefreshAttempt: metav1.NewTime(last),
+			NextRefreshAttempt: metav1.NewTime(start.Add(-time.Second)),
+		}
+		cl := newClient(dom)
+		rec := &lookupRecorder{}
+
+		res := reconcileAt(t, cl, dom, start, rec)
+		assert.Equal(t, 1, rec.calls)
+		assert.Equal(t, []bool{false}, rec.forced, "a scheduled refresh should use the cache")
+		assert.GreaterOrEqual(t, res.RequeueAfter, refreshInterval)
+	})
+
+	t.Run("the first lookup is not forced past the cache", func(t *testing.T) {
+		dom := newDomain("default", "first-lookup")
+		dom.Spec.DomainName = exampleDomain
+		dom.Status.Conditions = append(dom.Status.Conditions, verified)
+		desired := metav1.NewTime(start.Add(-time.Second))
+		dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+		cl := newClient(dom)
+		rec := &lookupRecorder{}
+
+		reconcileAt(t, cl, dom, start, rec)
+		assert.Equal(t, 1, rec.calls)
+		assert.Equal(t, []bool{false}, rec.forced)
+	})
+}
+
+func TestRegistration_RefreshAttemptRecordedDespiteConcurrentWrite(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = scheme.AddToScheme(s)
+	_ = networkingv1alpha.AddToScheme(s)
+
+	now := time.Date(2025, 11, 14, 12, 0, 0, 0, time.UTC)
+
+	dom := newDomain("default", "concurrent-write")
+	dom.Spec.DomainName = exampleDomain
+	desired := metav1.NewTime(now)
+	dom.Spec.DesiredRegistrationRefreshAttempt = &desired
+	dom.Status.Conditions = append(dom.Status.Conditions, metav1.Condition{
+		Type:               networkingv1alpha.DomainConditionVerified,
+		Status:             metav1.ConditionTrue,
+		Reason:             networkingv1alpha.DomainReasonVerified,
+		Message:            "verified for test",
+		LastTransitionTime: metav1.Now(),
+	})
+	dom.Status.Registration = &networkingv1alpha.Registration{
+		LastRefreshAttempt: metav1.NewTime(now.Add(-time.Hour)),
+		NextRefreshAttempt: metav1.NewTime(now.Add(time.Hour)),
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(s).
+		WithIndex(newUnstructuredForGVK(dnsZoneGVK), "status.domainRef.name", dnsZoneDomainRefNameIndex).
+		WithObjects(dom).
+		WithStatusSubresource(dom).
+		Build()
+
+	r := &DomainReconciler{
+		mgr: &fakeMockManager{cl: cl},
+		Config: config.NetworkServicesOperator{
+			DomainRegistration: config.DomainRegistrationConfig{
+				LookupTimeout:   &metav1.Duration{Duration: 3 * time.Second},
+				RefreshInterval: &metav1.Duration{Duration: 24 * time.Hour},
+				RetryBackoff:    &metav1.Duration{Duration: time.Minute},
+			},
+		},
+		timeNow: func() time.Time { return now },
+		registryClient: &fakeRegistryClient{
+			lookupDomain: func(ctx context.Context, domain string, opts registrydata.LookupOptions) (*registrydata.DomainResult, error) {
+				current := &networkingv1alpha.Domain{}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(dom), current); err != nil {
+					return nil, err
+				}
+				current.Labels = map[string]string{"touched": "true"}
+				if err := cl.Update(ctx, current); err != nil {
+					return nil, err
+				}
+				return &registrydata.DomainResult{Registration: &networkingv1alpha.Registration{Domain: exampleDomain}}, nil
+			},
+		},
+	}
+
+	_, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: "test", Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(dom)}})
+	assert.NoError(t, err)
+
+	got := &networkingv1alpha.Domain{}
+	assert.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(dom), got))
+	assert.True(t, got.Status.Registration.LastRefreshAttempt.Time.Equal(now), "the refresh attempt should be recorded")
+	assert.Equal(t, "true", got.Labels["touched"])
+}

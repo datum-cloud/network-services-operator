@@ -11,10 +11,9 @@ control its domain. There are three ways to prove it:
 - **Delegation.** The customer has a DNS zone for the domain in the same
   project, the zone is ready or waits only on this verification, and their
   registrar lists at least one of the zone's nameservers for the domain. The
-  domain then verifies on its own, with no record or token to create. This
-  works only for a registered domain such as `example.com`. A subdomain such as
-  `app.example.com` needs the DNS record, the HTTP token, or a verified parent
-  domain.
+  domain then verifies on its own, with no record or token to create. A
+  subdomain such as `app.example.com` whose zone is still waiting on
+  verification doesn't verify this way. Use the DNS record or the HTTP token.
 - **A DNS record** with an exact name, type and value, which Datum generates and
   which must be publicly visible.
 - **An HTTP token** served from the domain at a URL Datum generates.
@@ -50,8 +49,9 @@ DNS record and HTTP token can still verify it meanwhile.
 
 | Reason | What happened | What to say |
 |---|---|---|
+| `PendingVerification` | The zone is ready but has no nameservers yet, or Datum has not looked up the domain's own nameservers yet | Nothing to change. Datum checks again on its own |
 | `DNSZoneNotFound` | No DNS zone in this project is for this domain | Normal when someone else runs their DNS. Prove ownership with the DNS record, or create a zone for the domain first |
-| `DNSZoneNotReady` | A zone for the domain exists but is not ready, or the domain is a subdomain | For a subdomain, use the DNS record, the HTTP token, or verify the parent. Otherwise the zone is the problem: load `dns-delegation` |
+| `DNSZoneNotReady` | A zone for the domain exists but is not ready, or the domain is a subdomain whose zone is waiting on verification | For that subdomain, use the DNS record or the HTTP token. Otherwise the zone is the problem: load `dns-delegation` |
 | `DNSZoneNameserverMismatch` | The zone is ready, but the registrar does not list any of its nameservers for the domain | Change the domain's nameservers at the registrar to the zone's. Load `dns-delegation` before they do |
 
 ## Why "not found" is usually not a typo

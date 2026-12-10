@@ -6,8 +6,20 @@ Use when a hostname's `ownership-verified` step is not `ok`, or the cause is a
 ## What has to be true
 
 Datum will not point a hostname anywhere until the customer has proven they
-control its domain. The proof is a DNS record with an exact name, type and
-value, which Datum generates and which must be publicly visible.
+control its domain. There are three ways to prove it:
+
+- **Delegation.** The customer has a DNS zone for the domain in the same
+  project, the zone is ready or waits only on this verification, and their
+  registrar lists at least one of the zone's nameservers for the domain. The
+  domain then verifies on its own, with no record or token to create. A
+  subdomain such as `app.example.com` whose zone is still waiting on
+  verification doesn't verify this way. Use the DNS record or the HTTP token.
+- **A DNS record** with an exact name, type and value, which Datum generates and
+  which must be publicly visible.
+- **An HTTP token** served from the domain at a URL Datum generates.
+
+If the domain already uses Datum's zone, or is about to, delegation is the
+answer. Otherwise give them the DNS record.
 
 `alb_diagnose` returns that record on the hostname's `domain`, as
 `verificationRecord`. Give all three fields verbatim. Do not paraphrase them,
@@ -30,6 +42,17 @@ do not reformat them, and do not add quotes.
 | `AddressNotPublic` | The HTTP token URL, or a redirect from it, leads to a non-public address | Serve the token from a public address, or prove ownership with the DNS record |
 | `InternalError` | Datum's own fault | Say so, say to raise it, and do not suggest changes to their DNS |
 | `InvalidApex` | Not a registrable domain | They gave a public suffix like `com` or `co.uk`. Use the domain they registered |
+
+Delegation reports its own reasons, on the domain's `VerifiedDNSZone`
+condition. They explain why delegation has not verified the domain yet. The
+DNS record and HTTP token can still verify it meanwhile.
+
+| Reason | What happened | What to say |
+|---|---|---|
+| `PendingVerification` | The zone is ready but has no nameservers yet, or Datum has not looked up the domain's own nameservers yet | Nothing to change. Datum checks again on its own |
+| `DNSZoneNotFound` | No DNS zone in this project is for this domain | Normal when someone else runs their DNS. Prove ownership with the DNS record, or create a zone for the domain first |
+| `DNSZoneNotReady` | A zone for the domain exists but is not ready, or the domain is a subdomain whose zone is waiting on verification | For that subdomain, use the DNS record or the HTTP token. Otherwise the zone is the problem: load `dns-delegation` |
+| `DNSZoneNameserverMismatch` | The zone is ready, but the registrar does not list any of its nameservers for the domain | Change the domain's nameservers at the registrar to the zone's. Load `dns-delegation` before they do |
 
 ## Why "not found" is usually not a typo
 

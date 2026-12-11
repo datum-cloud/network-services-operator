@@ -944,7 +944,16 @@ func controllerRegistrations(
 			return (&controller.IrohDNSReconciler{
 				Config:     serverConfig,
 				Downstream: deps.irohDownstream,
+				Projects:   controller.NewProjectDirectory(mgr),
 			}).SetupWithManager(mgr)
+		}},
+		{"iroh-dns-orphans", serverConfig.Connector.Iroh.DNSEnabled, func() error {
+			return (&controller.IrohDNSOrphanSweep{
+				Downstream: deps.irohDownstream,
+				Projects:   controller.NewProjectDirectory(mgr),
+				ZoneRef:    serverConfig.Connector.Iroh.DNSZoneRef,
+				Mode:       serverConfig.Connector.Iroh.OrphanRelease,
+			}).SetupWithManager(deps.singletonManager)
 		}},
 		{"challenge", serverConfig.Gateway.ShouldDeleteErroredChallenges(), func() error {
 			return (&controller.ChallengeReconciler{

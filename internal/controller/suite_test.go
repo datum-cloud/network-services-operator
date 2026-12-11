@@ -4,6 +4,7 @@ package controller
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,12 +48,18 @@ var planes = sync.OnceValues(func() ([]plane, error) {
 		return nil, err
 	}
 
+	dnsModule, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "go.miloapis.com/dns").Output()
+	if err != nil {
+		return nil, err
+	}
+
 	started := make([]plane, 0, 2)
 	for range 2 {
 		env := &envtest.Environment{
 			CRDDirectoryPaths: []string{
 				filepath.Join("..", "..", "config", "crd", "bases"),
 				filepath.Join("..", "..", "bin", "crds", "locations"),
+				filepath.Join(strings.TrimSpace(string(dnsModule)), "config", "crd", "bases", "dns.networking.miloapis.com_dnsrecordsets.yaml"),
 			},
 			ErrorIfCRDPathMissing: true,
 		}

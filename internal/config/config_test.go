@@ -355,6 +355,26 @@ func TestConnectorKeyBindingConfig(t *testing.T) {
 	}
 }
 
+func TestIrohOrphanReleaseConfig(t *testing.T) {
+	cfg := &NetworkServicesOperator{}
+	SetObjectDefaults_NetworkServicesOperator(cfg)
+	if cfg.Connector.Iroh.OrphanRelease != connectorbinding.Observe {
+		t.Fatalf("connector.iroh.orphanRelease must default to observe, got %q", cfg.Connector.Iroh.OrphanRelease)
+	}
+
+	for _, mode := range []connectorbinding.Mode{"", connectorbinding.Observe, connectorbinding.Enforce} {
+		cfg := &NetworkServicesOperator{Connector: ConnectorConfig{Iroh: IrohConnectorConfig{OrphanRelease: mode}}}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("mode %q: expected nil, got %v", mode, err)
+		}
+	}
+
+	cfg = &NetworkServicesOperator{Connector: ConnectorConfig{Iroh: IrohConnectorConfig{OrphanRelease: "strict"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "connector.iroh.orphanRelease") {
+		t.Fatalf("expected a connector.iroh.orphanRelease error, got %v", err)
+	}
+}
+
 func TestNetworkServicesOperator_Validate_IrohEnabled(t *testing.T) {
 	full := IrohConnectorConfig{
 		DNSEnabled: true,

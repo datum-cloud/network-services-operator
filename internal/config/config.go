@@ -884,6 +884,14 @@ type IrohConnectorConfig struct {
 	//
 	// +default=5
 	TTLSeconds int32 `json:"ttlSeconds,omitempty"`
+
+	// OrphanRelease sets what happens to an iroh DNS record set that no
+	// Connector publishes: the old key's record set after a key change, or the
+	// record set of a Connector or a project that is gone. In observe, they are
+	// counted and logged. In enforce, they are also deleted.
+	//
+	// +default="observe"
+	OrphanRelease connectorbinding.Mode `json:"orphanRelease,omitempty"`
 }
 
 // DownstreamRestConfig builds a rest.Config for the downstream cluster.
@@ -2173,6 +2181,9 @@ func (c *NetworkServicesOperator) Validate() error {
 	}
 	if _, err := connectorbinding.ParseMode(string(c.Connector.KeyBinding)); err != nil {
 		return fmt.Errorf("connector.keyBinding: %w", err)
+	}
+	if _, err := connectorbinding.ParseMode(string(c.Connector.Iroh.OrphanRelease)); err != nil {
+		return fmt.Errorf("connector.iroh.orphanRelease: %w", err)
 	}
 	if err := c.Gateway.validate(); err != nil {
 		return fmt.Errorf("gateway: %w", err)

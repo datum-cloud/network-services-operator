@@ -405,10 +405,10 @@ func TestIrohDNSOrphans_HandsAPredecessorsRecordToTheConnectorCreatedAgain(t *te
 	require.NoError(t, f.downstream.Update(context.Background(), &drs))
 
 	require.NoError(t, f.orphans(connectorbinding.Enforce).sweep(context.Background()))
-	require.False(t, f.exists(t, f.recordKey), "the sweep deletes the record set that the predecessor claims")
+	require.True(t, f.exists(t, f.recordKey), "the sweep keeps the record set that the predecessor claims")
 	f.reconcile(t)
 
-	assert.Equal(t, []string{f.recordKey.Name}, f.claimed(t), "the Connector publishes the record set of its key again")
+	assert.Equal(t, []string{f.recordKey.Name}, f.claimed(t), "the Connector takes the record set of its key over")
 }
 
 func TestIrohDNSRelease_HandsTheOwnersOldRecordToASecondConnectorWithTheSameKey(t *testing.T) {
@@ -430,12 +430,28 @@ func TestIrohDNSRelease_HandsTheOwnersOldRecordToASecondConnectorWithTheSameKey(
 			f.reconcileConnector(t, second)
 
 			release(t, f)
-			require.False(t, f.exists(t, f.recordKey), "the record set of the owner's old key goes")
+			require.True(t, f.exists(t, f.recordKey), "the record set of the owner's old key stays")
 			f.reconcileConnector(t, second)
 
-			assert.Equal(t, otherOwnerUID, f.claimOf(t, f.recordKey), "the second Connector publishes it again")
+			assert.Equal(t, otherOwnerUID, f.claimOf(t, f.recordKey), "it passes to the second Connector")
 		})
 	}
+}
+
+func TestIrohDNSRelease_HandsTheRecordToASecondConnectorWhenTheOwnerHasNoPublishableAddress(t *testing.T) {
+	f := newIrohReleaseFixture(t, connectorbinding.Observe)
+	second := f.addConnectorWithTheSameKey(t, "edge-2", otherOwnerUID)
+	f.reconcileConnector(t, second)
+	id, _ := bindingTestKey(t)
+	f.setPublicKey(t, &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
+		Id:        id,
+		Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: "10.0.0.1", Port: 4433}},
+	})
+
+	f.reconcile(t)
+
+	require.True(t, f.exists(t, f.recordKey), "the record set stays")
+	assert.Equal(t, otherOwnerUID, f.claimOf(t, f.recordKey), "it passes to the second Connector")
 }
 
 func (f *irohBindingFixture) addConnectorWithTheSameKey(t *testing.T, name, uid string) client.ObjectKey {

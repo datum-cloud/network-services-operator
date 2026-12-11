@@ -109,6 +109,7 @@ func newIrohBindingFixture(t *testing.T, mode connectorbinding.Mode, signedUID s
 	r.mgr = &replicatorFakeManager{clusters: map[multicluster.ClusterName]cluster.Cluster{
 		bindingTestProject: &fakeCluster{cl: upstream},
 	}}
+	r.Projects = &fakeProjects{clusters: map[string]cluster.Cluster{bindingTestProject: &fakeCluster{cl: upstream}}}
 
 	return &irohBindingFixture{
 		r:          r,

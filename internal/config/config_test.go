@@ -829,3 +829,39 @@ func TestNetworkPresenceRejectsANegativeResync(t *testing.T) {
 		t.Fatal("a negative resyncPeriod must be rejected")
 	}
 }
+
+func TestSetObjectDefaults_HTTPProxyRecentUnprogrammedWindow(t *testing.T) {
+	cfg := &NetworkServicesOperator{}
+	SetObjectDefaults_NetworkServicesOperator(cfg)
+	if cfg.HTTPProxy.RecentUnprogrammedWindow == nil || cfg.HTTPProxy.RecentUnprogrammedWindow.Duration != 24*time.Hour {
+		t.Fatalf("unexpected recent unprogrammed window default: %v", cfg.HTTPProxy.RecentUnprogrammedWindow)
+	}
+
+	override := &NetworkServicesOperator{}
+	override.HTTPProxy.RecentUnprogrammedWindow = &metav1.Duration{Duration: time.Hour}
+	SetObjectDefaults_NetworkServicesOperator(override)
+	if override.HTTPProxy.RecentUnprogrammedWindow.Duration != time.Hour {
+		t.Fatalf("explicit window overwritten: %v", override.HTTPProxy.RecentUnprogrammedWindow)
+	}
+}
+
+func TestNetworkServicesOperator_ValidateRecentUnprogrammedWindow(t *testing.T) {
+	for _, window := range []time.Duration{-time.Second, 0} {
+		cfg := &NetworkServicesOperator{}
+		SetObjectDefaults_NetworkServicesOperator(cfg)
+		cfg.HTTPProxy.RecentUnprogrammedWindow = &metav1.Duration{Duration: window}
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "httpProxy: recentUnprogrammedWindow must be positive") {
+			t.Fatalf("window %s: expected a recentUnprogrammedWindow error, got %v", window, err)
+		}
+	}
+
+	for _, window := range []*metav1.Duration{nil, {Duration: time.Hour}} {
+		cfg := &NetworkServicesOperator{}
+		SetObjectDefaults_NetworkServicesOperator(cfg)
+		cfg.HTTPProxy.RecentUnprogrammedWindow = window
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("window %v: expected nil, got %v", window, err)
+		}
+	}
+}

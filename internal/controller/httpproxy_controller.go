@@ -736,6 +736,9 @@ func (r *HTTPProxyReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if r.backendAddresses == nil {
 		r.backendAddresses = newBackendAddressObserver()
 	}
+	if window := r.Config.HTTPProxy.RecentUnprogrammedWindow; window != nil {
+		httpProxyFleet.setRecentWindow(window.Duration)
+	}
 	if err := mgr.Add(httpProxyFleet); err != nil {
 		return fmt.Errorf("failed to add httpproxy metrics collector: %w", err)
 	}

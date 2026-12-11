@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -24,6 +25,7 @@ import (
 	milomulticluster "go.miloapis.com/milo/pkg/multicluster-runtime/milo"
 
 	"go.datum.net/network-services-operator/internal/config"
+	"go.datum.net/network-services-operator/internal/util/notfound"
 )
 
 // CheckRestConfigs loads the kubeconfigs Initialize needs for discovery.
@@ -97,10 +99,8 @@ func Initialize(
 		// provider, so the provider runs on every replica. Started by the
 		// manager it would run on the elected leader only, and the readiness
 		// check below would then hold every other replica unready.
-		provider = projectProvider{
-			Provider: milomulticluster.WithoutAutoStart(miloProvider),
-			ready:    projectReady(discoveryManager.GetClient(), discovery.InternalServiceDiscovery),
-		}
+		provider = newProjectProvider(milomulticluster.WithoutAutoStart(miloProvider),
+			discoveryManager.GetClient(), discoveryManager.GetAPIReader(), discovery.InternalServiceDiscovery)
 		setup = func(mgr mcmanager.Manager) error {
 			if err := milomulticluster.EngageAlways(mgr, miloProvider); err != nil {
 				return fmt.Errorf("unable to start the datum project provider on every replica: %w", err)
@@ -146,36 +146,49 @@ func projectsRegistered(provider interface{ HasSynced() bool }) healthz.Checker 
 // are not found.
 type projectProvider struct {
 	multicluster.Provider
-	ready func(ctx context.Context, project string) (bool, error)
+	cache, live    client.Reader
+	gvk            schema.GroupVersionKind
+	resource       string
+	readyCondition string
 }
 
 // ProjectReady reports whether a project still exists and is ready.
-func (p projectProvider) ProjectReady(ctx context.Context, project string) (bool, error) {
-	return p.ready(ctx, project)
+func (p projectProvider) ProjectReady(ctx context.Context, name string) (bool, error) {
+	project, err := p.get(ctx, p.cache, name)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	var status struct {
+		Conditions []metav1.Condition `json:"conditions"`
+	}
+	if raw, ok := project.Object["status"].(map[string]any); ok {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &status); err != nil {
+			return false, fmt.Errorf("reading the conditions of %s %q: %w", p.gvk.Kind, name, err)
+		}
+	}
+	return apimeta.IsStatusConditionTrue(status.Conditions, p.readyCondition), nil
 }
 
-// projectReady reads a project the way the Milo provider decides to register
-// it and to let it go: the object exists and its readiness condition is true.
-// It reads through the client of the provider's own cache.
-func projectReady(reader client.Reader, internalServiceDiscovery bool) func(context.Context, string) (bool, error) {
-	gvk, conditionType := resourcemanagerv1alpha1.GroupVersion.WithKind("Project"), "Ready"
+func (p projectProvider) ProjectExists(ctx context.Context, name string) (bool, error) {
+	_, err := p.get(ctx, p.live, name)
+	if notfound.About(err, schema.GroupResource{Group: p.gvk.Group, Resource: p.resource}, name) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (p projectProvider) get(ctx context.Context, reader client.Reader, name string) (*unstructured.Unstructured, error) {
+	var project unstructured.Unstructured
+	project.SetGroupVersionKind(p.gvk)
+	return &project, reader.Get(ctx, client.ObjectKey{Name: name}, &project)
+}
+
+func newProjectProvider(provider multicluster.Provider, cache, live client.Reader, internalServiceDiscovery bool) projectProvider {
+	p := projectProvider{Provider: provider, cache: cache, live: live,
+		gvk: resourcemanagerv1alpha1.GroupVersion.WithKind("Project"), resource: "projects", readyCondition: "Ready"}
 	if internalServiceDiscovery {
-		gvk, conditionType = infrastructurev1alpha1.GroupVersion.WithKind("ProjectControlPlane"), "ControlPlaneReady"
+		p.gvk, p.resource, p.readyCondition = infrastructurev1alpha1.GroupVersion.WithKind("ProjectControlPlane"),
+			"projectcontrolplanes", "ControlPlaneReady"
 	}
-	return func(ctx context.Context, name string) (bool, error) {
-		var project unstructured.Unstructured
-		project.SetGroupVersionKind(gvk)
-		if err := reader.Get(ctx, client.ObjectKey{Name: name}, &project); err != nil {
-			return false, client.IgnoreNotFound(err)
-		}
-		var status struct {
-			Conditions []metav1.Condition `json:"conditions"`
-		}
-		if raw, ok := project.Object["status"].(map[string]any); ok {
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &status); err != nil {
-				return false, fmt.Errorf("reading the conditions of %s %q: %w", gvk.Kind, name, err)
-			}
-		}
-		return apimeta.IsStatusConditionTrue(status.Conditions, conditionType), nil
-	}
+	return p
 }

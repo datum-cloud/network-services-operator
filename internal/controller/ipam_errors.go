@@ -3,13 +3,13 @@
 package controller
 
 import (
-	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"go.miloapis.com/ipam/pkg/ipamerrors"
+
+	"go.datum.net/network-services-operator/internal/util/notfound"
 )
 
 // isNamespaceNotFound reports whether a write was refused because the namespace
@@ -32,19 +32,7 @@ import (
 // Only the first is an answer about the project; the rest keep the handling
 // their own callers give them.
 func isNamespaceNotFound(err error, namespace string) bool {
-	var status *apierrors.StatusError
-	if !errors.As(err, &status) || !apierrors.IsNotFound(status) {
-		return false
-	}
-
-	details := status.ErrStatus.Details
-	if details == nil {
-		return false
-	}
-
-	return details.Group == corev1.GroupName &&
-		details.Kind == "namespaces" &&
-		details.Name == namespace
+	return notfound.About(err, corev1.Resource("namespaces"), namespace)
 }
 
 // allocationFailureReason classifies why IPAM refused an allocation. The values

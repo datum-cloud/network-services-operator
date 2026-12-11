@@ -55,6 +55,7 @@ var reconcilerControllerNames = map[string]string{
 	"InternalDNSCellReconciler":                    "internaldns-cell",
 	"InternalDNSProjectReconciler":                 "internaldns-project",
 	"InternalDNSReadinessReconciler":               "internaldns-readiness",
+	"IrohDNSOrphanSweep":                           "iroh-dns-orphans",
 	"IrohDNSReconciler":                            "iroh-dns",
 	"NetworkBindingReconciler":                     "networkbinding",
 	"NetworkContextReconciler":                     "networkcontext",
@@ -107,6 +108,7 @@ func TestControllerRegistrations_CapabilityGates(t *testing.T) {
 		"trafficprotectionpolicy",
 		"challenge",
 		"iroh-dns",
+		"iroh-dns-orphans",
 		"internaldns-project",
 		"internaldns-readiness",
 	} {

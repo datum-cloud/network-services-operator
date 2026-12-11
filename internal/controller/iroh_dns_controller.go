@@ -132,7 +132,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	}
 	if !matches {
 		// Class doesn't route here. If we previously held a claim, release it.
-		return ctrl.Result{}, r.releaseIfOwner(ctx, &connector)
+		return ctrl.Result{}, r.releaseClaims(ctx, &connector, "")
 	}
 
 	if !controllerutil.ContainsFinalizer(&connector, irohDNSFinalizer) {
@@ -145,7 +145,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 
 	verdict := connectorbinding.VerifyStatus(string(connector.UID), &connector.Status)
 	if r.Config.Connector.KeyBinding.Enforcing() && verdict != connectorbinding.Verified {
-		if err := r.releaseIfOwner(ctx, &connector); err != nil {
+		if err := r.releaseClaims(ctx, &connector, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
@@ -156,7 +156,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	if !ok {
-		if err := r.releaseIfOwner(ctx, &connector); err != nil {
+		if err := r.releaseClaims(ctx, &connector, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 		reason, message := irohUnpublishedReason(&connector)
@@ -164,7 +164,14 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	}
 
 	desired.Labels[irohDNSKeyBindingLabel] = string(verdict)
-	return ctrl.Result{}, r.applyClaim(ctx, cl, &connector, desired)
+	return ctrl.Result{}, r.publish(ctx, cl, &connector, desired)
+}
+
+func (r *IrohDNSReconciler) publish(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector, desired *dnsv1alpha1.DNSRecordSet) error {
+	if err := r.applyClaim(ctx, cl, connector, desired); err != nil || !r.Config.Connector.Iroh.OrphanRelease.Enforcing() {
+		return err
+	}
+	return r.releaseClaims(ctx, connector, desired.Name)
 }
 
 // applyClaim implements the claim-then-write loop:
@@ -195,16 +202,12 @@ func (r *IrohDNSReconciler) applyClaim(ctx context.Context, cl cluster.Cluster, 
 		return fmt.Errorf("get DNSRecordSet: %w", err)
 	}
 
-	currentClaim := existing.Labels[irohDNSClaimedByUIDLabel]
+	owner := irohRecordOwnerOf(&existing)
+	currentClaim := owner.uid
 	var displaced *dnsv1alpha1.DNSRecordSet
 	if currentClaim != string(connector.UID) && r.displacesClaim(desired, &existing) {
-		log.FromContext(ctx).Info("taking over iroh DNS record from a Connector not bound to its endpoint key",
-			"dnsRecordSet", key.String(),
-			"ownerCluster", decodeIrohClusterLabel(existing.Labels[irohDNSConnectorClusterLabel]),
-			"ownerNamespace", existing.Labels[irohDNSConnectorNamespaceLabel],
-			"ownerName", existing.Labels[irohDNSConnectorNameLabel],
-			"ownerUID", currentClaim,
-		)
+		log.FromContext(ctx).WithValues(owner.keysAndValues()...).Info(
+			"taking over iroh DNS record from a Connector not bound to its endpoint key", "dnsRecordSet", key.String())
 		desired.ResourceVersion = existing.ResourceVersion
 		displaced = &existing
 		currentClaim = string(connector.UID)
@@ -212,13 +215,8 @@ func (r *IrohDNSReconciler) applyClaim(ctx context.Context, cl cluster.Cluster, 
 	if currentClaim != string(connector.UID) {
 		prior := apimeta.FindStatusCondition(connector.Status.Conditions, connectorConditionIrohDNSPublished)
 		if prior == nil || prior.Status != metav1.ConditionFalse || prior.Reason != connectorReasonIrohDeferredToOwner {
-			log.FromContext(ctx).Info("iroh DNS record is claimed by another Connector",
-				"dnsRecordSet", key.String(),
-				"ownerCluster", decodeIrohClusterLabel(existing.Labels[irohDNSConnectorClusterLabel]),
-				"ownerNamespace", existing.Labels[irohDNSConnectorNamespaceLabel],
-				"ownerName", existing.Labels[irohDNSConnectorNameLabel],
-				"ownerUID", currentClaim,
-			)
+			log.FromContext(ctx).WithValues(owner.keysAndValues()...).Info(
+				"iroh DNS record is claimed by another Connector", "dnsRecordSet", key.String())
 		}
 		return r.setPublishedCondition(ctx, cl, connector, metav1.ConditionFalse, connectorReasonIrohDeferredToOwner, irohDeferredToOwnerMessage)
 	}
@@ -263,7 +261,7 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.releaseIfOwner(ctx, connector); err != nil {
+	if err := r.releaseClaims(ctx, connector, ""); err != nil {
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(connector, irohDNSFinalizer)
@@ -273,36 +271,34 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	return ctrl.Result{}, nil
 }
 
-// releaseIfOwner deletes the DNSRecordSet for this Connector's endpoint id
-// only if we currently hold the claim. Otherwise it's a no-op (the foreign
-// owner manages the record's lifecycle).
-//
-// We compute the DNSRecordSet name from the Connector's status — if the
-// status is empty we have no z32 to derive, which means we never could
-// have created a record in the first place, so there's nothing to release.
-func (r *IrohDNSReconciler) releaseIfOwner(ctx context.Context, connector *networkingv1alpha1.Connector) error {
+func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, connector *networkingv1alpha1.Connector, keep string) error {
 	z32, err := connectorEndpointZ32(connector)
-	if err != nil || z32 == "" {
+	if connector.DeletionTimestamp.IsZero() && (err != nil || z32 == "") {
 		return nil
 	}
-	key := client.ObjectKey{
-		Namespace: r.Config.Connector.Iroh.DNSZoneRef.Namespace,
-		Name:      irohDNSRecordSetName(z32),
+
+	var claimed dnsv1alpha1.DNSRecordSetList
+	if err := r.Downstream.GetClient().List(ctx, &claimed,
+		client.InNamespace(r.Config.Connector.Iroh.DNSZoneRef.Namespace),
+		client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)},
+	); err != nil {
+		return fmt.Errorf("list DNSRecordSets claimed by the Connector: %w", err)
 	}
-	var existing dnsv1alpha1.DNSRecordSet
-	if err := r.Downstream.GetClient().Get(ctx, key, &existing); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
+
+	current := irohDNSRecordSetName(z32)
+	for i := range claimed.Items {
+		if !r.releasable(claimed.Items[i].Name, current, keep) {
+			continue
 		}
-		return fmt.Errorf("get DNSRecordSet for release: %w", err)
-	}
-	if existing.Labels[irohDNSClaimedByUIDLabel] != string(connector.UID) {
-		return nil
-	}
-	if err := r.Downstream.GetClient().Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete DNSRecordSet: %w", err)
+		if err := releaseIrohRecordSet(ctx, r.Downstream.GetClient(), &claimed.Items[i]); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func (r *IrohDNSReconciler) releasable(name, current, keep string) bool {
+	return name != keep && (name == current || r.Config.Connector.Iroh.OrphanRelease.Enforcing())
 }
 
 func (r *IrohDNSReconciler) classRoutesToIroh(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector) (bool, error) {
@@ -327,6 +323,21 @@ func irohDNSRecordSetName(z32 string) string {
 	return "iroh-" + z32
 }
 
+func releaseIrohRecordSet(ctx context.Context, c client.Client, drs *dnsv1alpha1.DNSRecordSet) error {
+	if !drs.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	err := c.Delete(ctx, drs, client.Preconditions{UID: &drs.UID, ResourceVersion: &drs.ResourceVersion})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete DNSRecordSet %s: %w", drs.Name, err)
+	}
+	log.FromContext(ctx).Info("released an iroh DNS record set", "dnsRecordSet", drs.Name)
+	return nil
+}
+
 // encodeIrohClusterLabel mirrors the inline pattern in
 // downstreamclient/mappednamespace.go: multicluster-runtime cluster
 // names start with "/" (invalid as a k8s label value), so we map "/"
@@ -341,6 +352,23 @@ func decodeIrohClusterLabel(label string) string {
 	// the provider now engages. Mirrors downstreamclient.UpstreamClusterNameFromLabel.
 	name := strings.TrimPrefix(strings.ReplaceAll(label, "_", "/"), "cluster-")
 	return strings.TrimPrefix(name, "/")
+}
+
+type irohRecordOwner struct {
+	uid, cluster, namespace, name string
+}
+
+func irohRecordOwnerOf(drs *dnsv1alpha1.DNSRecordSet) irohRecordOwner {
+	return irohRecordOwner{
+		uid:       drs.Labels[irohDNSClaimedByUIDLabel],
+		cluster:   decodeIrohClusterLabel(drs.Labels[irohDNSConnectorClusterLabel]),
+		namespace: drs.Labels[irohDNSConnectorNamespaceLabel],
+		name:      drs.Labels[irohDNSConnectorNameLabel],
+	}
+}
+
+func (o irohRecordOwner) keysAndValues() []any {
+	return []any{"ownerCluster", o.cluster, "ownerNamespace", o.namespace, "ownerName", o.name, "ownerUID", o.uid}
 }
 
 func connectorEndpointZ32(connector *networkingv1alpha1.Connector) (string, error) {

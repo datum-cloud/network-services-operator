@@ -42,7 +42,7 @@ func ParseMode(s string) (Mode, error) {
 	case "":
 		return Observe, nil
 	}
-	return "", fmt.Errorf("connector key binding mode must be %q or %q, got %q", Observe, Enforce, s)
+	return "", fmt.Errorf("mode must be %q or %q, got %q", Observe, Enforce, s)
 }
 
 func (m Mode) Enforcing() bool {

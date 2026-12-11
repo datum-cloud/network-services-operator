@@ -43,6 +43,15 @@ type ProjectClusterResolver interface {
 // the multicluster manager already engages, so the hub controller needs no
 // credentials of its own.
 func NewProjectClusterResolver(mgr mcmanager.Manager) ProjectClusterResolver {
+	return NewProjectDirectory(mgr)
+}
+
+type ProjectDirectory interface {
+	ProjectClusterResolver
+	ProjectDeleted(ctx context.Context, project string) (bool, error)
+}
+
+func NewProjectDirectory(mgr mcmanager.Manager) ProjectDirectory {
 	return &managerProjectClusterResolver{mgr: mgr}
 }
 
@@ -77,6 +86,22 @@ func (r *managerProjectClusterResolver) ClusterForProject(ctx context.Context, p
 		return nil, fmt.Errorf("project %q is not registered yet", project)
 	}
 	return nil, err
+}
+
+type projectExistence interface {
+	ProjectExists(ctx context.Context, project string) (bool, error)
+}
+
+func (r *managerProjectClusterResolver) ProjectDeleted(ctx context.Context, project string) (bool, error) {
+	existence, ok := r.mgr.GetProvider().(projectExistence)
+	if !ok {
+		return false, nil
+	}
+	exists, err := existence.ProjectExists(ctx, project)
+	if err != nil {
+		return false, fmt.Errorf("failed checking whether project %q exists: %w", project, err)
+	}
+	return !exists, nil
 }
 
 // NetworkPresenceReconciler maintains one NetworkContext per (project, network,

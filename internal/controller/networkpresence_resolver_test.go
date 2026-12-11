@@ -60,3 +60,33 @@ func TestClusterForProjectTellsAGoneProjectFromOneNotRegisteredYet(t *testing.T)
 		})
 	}
 }
+
+type existenceProvider struct {
+	multicluster.Provider
+	exists bool
+	err    error
+}
+
+func (p existenceProvider) ProjectExists(context.Context, string) (bool, error) {
+	return p.exists, p.err
+}
+
+func TestProjectDeletedOnlyWhenThePlatformSaysSo(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider multicluster.Provider
+		deleted  bool
+		wantErr  bool
+	}{
+		{"a project that does not exist", existenceProvider{}, true, false},
+		{"a project that exists", existenceProvider{exists: true}, false, false},
+		{"a project whose existence cannot be read", existenceProvider{err: errors.New("connection refused")}, false, true},
+		{"a provider that cannot tell", readinessProvider{}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deleted, err := NewProjectDirectory(&resolverManager{provider: tc.provider}).ProjectDeleted(context.Background(), "p")
+			assert.Equal(t, tc.deleted, deleted)
+			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+		})
+	}
+}

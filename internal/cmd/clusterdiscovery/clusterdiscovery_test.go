@@ -5,13 +5,16 @@ package clusterdiscovery
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -70,7 +73,7 @@ func TestProjectReadyReadsAProjectAsTheProviderDoes(t *testing.T) {
 		{"a control plane read by the condition the provider reads", true, "ready-but-not-its-control-plane", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := projectReady(reader, tc.internalServiceDiscovery)(context.Background(), tc.project)
+			got, err := newProjectProvider(nil, reader, nil, tc.internalServiceDiscovery).ProjectReady(context.Background(), tc.project)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -82,7 +85,53 @@ func TestProjectReadyReadsAProjectAsTheProviderDoes(t *testing.T) {
 				return errors.New("cache not started")
 			},
 		}).Build()
-		_, err := projectReady(failing, false)(context.Background(), "ready")
+		_, err := newProjectProvider(nil, failing, nil, false).ProjectReady(context.Background(), "ready")
 		assert.Error(t, err)
 	})
+}
+
+func TestProjectExistsWhetherItIsReadyOrNot(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, resourcemanagerv1alpha1.AddToScheme(scheme))
+	require.NoError(t, infrastructurev1alpha1.AddToScheme(scheme))
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "not-ready"}},
+		&infrastructurev1alpha1.ProjectControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "not-ready-control-plane"}},
+	).Build()
+	failing := func(err error) client.Reader {
+		return fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return err
+			},
+		}).Build()
+	}
+	notServed := apierrors.NewGenericServerResponse(http.StatusNotFound, "get",
+		schema.GroupResource{Group: resourcemanagerv1alpha1.GroupVersion.Group, Resource: "projects"}, "p", "404 page not found", 0, true)
+	noDetails := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status: metav1.StatusFailure, Code: http.StatusNotFound, Reason: metav1.StatusReasonNotFound}}
+	aboutAnotherResource := apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "not-ready")
+
+	for _, tc := range []struct {
+		name                     string
+		reader                   client.Reader
+		internalServiceDiscovery bool
+		project                  string
+		want                     bool
+		wantErr                  bool
+	}{
+		{"a project that is not Ready", reader, false, "not-ready", true, false},
+		{"a project that is gone", reader, false, "gone", false, false},
+		{"a control plane that is not ready", reader, true, "not-ready-control-plane", true, false},
+		{"a control plane that is gone", reader, true, "not-ready", false, false},
+		{"a failed read", failing(errors.New("connection refused")), false, "not-ready", false, true},
+		{"a platform that does not serve projects", failing(notServed), false, "not-ready", false, true},
+		{"a not found with no details", failing(noDetails), false, "not-ready", false, true},
+		{"a not found about another resource", failing(aboutAnotherResource), false, "not-ready", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := newProjectProvider(nil, nil, tc.reader, tc.internalServiceDiscovery).ProjectExists(context.Background(), tc.project)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+		})
+	}
 }

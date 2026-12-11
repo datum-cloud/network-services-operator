@@ -119,12 +119,16 @@ func newIrohBindingFixture(t *testing.T, mode connectorbinding.Mode, signedUID s
 	}
 }
 
-func (f *irohBindingFixture) reconcile(t *testing.T) {
-	t.Helper()
-	_, err := f.r.Reconcile(context.Background(), mcreconcile.Request{
+func (f *irohBindingFixture) request() mcreconcile.Request {
+	return mcreconcile.Request{
 		ClusterName: bindingTestProject,
 		Request:     ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.connector)},
-	})
+	}
+}
+
+func (f *irohBindingFixture) reconcile(t *testing.T) {
+	t.Helper()
+	_, err := f.r.Reconcile(context.Background(), f.request())
 	require.NoError(t, err)
 }
 

@@ -33,6 +33,7 @@ func TestTenantUpstreamsRefuseInternalHosts(t *testing.T) {
 	allowed := []string{
 		"8.8.4.4",
 		"2606:4700:4700::1001",
+		"64:ff9b::808:808",
 		"origin.example.com",
 	}
 

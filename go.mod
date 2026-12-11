@@ -2,7 +2,7 @@ module go.datum.net/network-services-operator
 
 go 1.26.10
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	filippo.io/edwards25519 v1.2.0

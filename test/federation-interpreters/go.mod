@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/karmada-io/karmada v1.19.2
 	github.com/stretchr/testify v1.12.1
-	k8s.io/apimachinery v0.36.7
+	k8s.io/apimachinery v0.36.8
 	sigs.k8s.io/yaml v1.6.0
 )
 

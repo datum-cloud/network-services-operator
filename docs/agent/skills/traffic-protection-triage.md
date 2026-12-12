@@ -10,6 +10,9 @@ or when legitimate traffic is being blocked.
   because creating a load balancer in the portal attaches protection on a
   best-effort basis and a failed attach is silent. `alb_get` and `alb_diagnose`
   both report it under `protection`.
+- **Different on different routes.** `protection.mixed` is true, and
+  `protection.rules` gives each route's mode and paranoia, with no mode for a
+  route that is not inspected. `protection.unprotected` lists those routes.
 - **`Observe`.** Requests are inspected and logged, and nothing is blocked. Safe
   to turn on at any time.
 - **`Enforce`.** Matching requests are blocked.

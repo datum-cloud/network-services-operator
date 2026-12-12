@@ -160,17 +160,7 @@ func buildView(
 	v.Hostnames = hostnameProgress(proxy, domains)
 
 	if policies, err := r.ListProtectionPolicies(ctx, namespace); err == nil {
-		for i := range policies {
-			if spec.TPPTargetsProxy(&policies[i], proxy.Name) {
-				v.Protection = ProtectionView{
-					Attached: true,
-					Policy:   policies[i].Name,
-					Mode:     spec.TPPMode(&policies[i]),
-					Paranoia: spec.TPPParanoia(&policies[i]),
-				}
-				break
-			}
-		}
+		v.Protection = protectionView(policies, proxy)
 	}
 
 	if policies, err := r.ListSecurityPolicies(ctx, namespace); err != nil {

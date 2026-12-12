@@ -93,7 +93,7 @@ func runList(cmd *cobra.Command, _ []string) error {
 	}
 
 	noHeaders, _ := cmd.Flags().GetBool("no-headers")
-	wafModes := tppModeByProxy(cmd.Context(), c)
+	wafModes := tppSummaryByProxy(cmd.Context(), c, list.Items)
 	return printProxyTable(out, list.Items, wafModes, format == util.OutputWide, noHeaders)
 }
 

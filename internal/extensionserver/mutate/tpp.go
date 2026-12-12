@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	extcache "go.datum.net/network-services-operator/internal/extensionserver/cache"
+	"go.datum.net/network-services-operator/internal/tppresolve"
 )
 
 const (
@@ -35,8 +36,8 @@ const (
 
 	// kindGateway and kindHTTPRoute are the EG resource kind strings used in
 	// filter_metadata resource references and TPP targetRef matching.
-	kindGateway   = "Gateway"
-	kindHTTPRoute = "HTTPRoute"
+	kindGateway   = tppresolve.KindGateway
+	kindHTTPRoute = tppresolve.KindHTTPRoute
 
 	// egMetaFieldResources, egMetaFieldKind, egMetaFieldNamespace, and
 	// egMetaFieldName are the field keys used in the EG filter_metadata
@@ -286,14 +287,11 @@ func applyRouteWAFConfig(rt *routev3.Route, tpp *extcache.TPPInfo, projectName s
 // Gateway target matching gatewayName (case-sensitive, local-policy semantics).
 // SectionName listener scoping is deferred to P2 (see design plan §2.2 C5).
 func findGatewayTPP(tpps []extcache.TPPInfo, gatewayName string) *extcache.TPPInfo {
-	for i := range tpps {
-		for _, ref := range tpps[i].TargetRefs {
-			if string(ref.Kind) == kindGateway && string(ref.Name) == gatewayName {
-				return &tpps[i]
-			}
-		}
-	}
-	return nil
+	return tppresolve.GatewayPolicy(tpps, tppRefs, gatewayName)
+}
+
+func tppRefs(t *extcache.TPPInfo) []tppresolve.Ref {
+	return t.TargetRefs
 }
 
 func routeRuleName(rt *routev3.Route, dsNS, routeName string, idx *extcache.PolicyIndex) string {
@@ -327,27 +325,7 @@ func routeRuleIndex(rt *routev3.Route, dsNS, routeName string) (int, bool) {
 }
 
 func findRouteTPP(tpps []extcache.TPPInfo, routeName, ruleName string) *extcache.TPPInfo {
-	if routeName == "" {
-		return nil
-	}
-	var routeLevel *extcache.TPPInfo
-	for i := range tpps {
-		for _, ref := range tpps[i].TargetRefs {
-			if string(ref.Kind) != kindHTTPRoute || string(ref.Name) != routeName {
-				continue
-			}
-			if ref.SectionName == nil || *ref.SectionName == "" {
-				if routeLevel == nil {
-					routeLevel = &tpps[i]
-				}
-				continue
-			}
-			if ruleName != "" && string(*ref.SectionName) == ruleName {
-				return &tpps[i]
-			}
-		}
-	}
-	return routeLevel
+	return tppresolve.RoutePolicy(tpps, tppRefs, routeName, ruleName)
 }
 
 // --- EG metadata extraction ---

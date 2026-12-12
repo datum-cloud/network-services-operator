@@ -103,6 +103,10 @@ func healthySummary(d *Diagnosis, name string) (string, []string) {
 		next = append(next, "Nothing is inspecting traffic to this load balancer: no traffic "+
 			"protection is attached to it. That is worth turning on before it takes real traffic.")
 	}
+	if len(d.Protection.Unprotected) > 0 {
+		next = append(next, fmt.Sprintf("Traffic protection covers only some routes. Nothing is "+
+			"inspecting traffic to %s.", strings.Join(d.Protection.Unprotected, ", ")))
+	}
 	for _, u := range d.Unread {
 		next = append(next, "Not everything could be checked: "+u)
 	}

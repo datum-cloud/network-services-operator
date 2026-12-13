@@ -28,7 +28,7 @@ latest-milestone: "v0.x"
 - [Rollout plan](#rollout-plan)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
-- [Open questions](#open-questions)
+- [Resolved questions](#resolved-questions)
 - [References](#references)
 
 ## Summary
@@ -107,14 +107,14 @@ spec:
       key: authkey
     tags: [tag:datum]            # 1 to 16; the key must carry them
   advertise:
-    from: Interfaces             # default; or Prefixes, with `prefixes`
+    from: Location               # default; or Prefixes, with `prefixes`
   access:
-    fromTailnet:                 # tailnet devices to workloads
+    fromTailnet:                 # connections tailnet devices open to workloads
       mode: Allow                # Allow or Deny; default Allow
       rules:                     # optional; when set, only matching traffic passes
         - protocol: TCP
           destinationPorts: [{start: 5432, end: 5432}]
-    toTailnet:                   # workloads to tailnet devices
+    toTailnet:                   # connections workloads open to tailnet devices
       mode: Allow
 ```
 
@@ -123,8 +123,9 @@ spec:
 The user guide documents these. NSO cannot check them.
 
 - `tagOwners` for the tags, and an auth key that is reusable, pre-approved and tagged.
-- `autoApprovers.routes` for the advertised prefixes, owned by the tag. Without it every
-  change to the advertised prefixes waits on a manual approval (`RoutesApproved=False`).
+- `autoApprovers.routes` for the advertised prefixes, owned by the tag, or a one-time
+  manual approval. Until the routes are approved the connection reports
+  `RoutesApproved=False`.
 - ACL grants between their devices and the advertised prefixes, in each direction they
   want.
 - Network flow logs off. Datum's routers do not upload logs, and a tailnet that requires
@@ -137,8 +138,8 @@ The user guide documents these. NSO cannot check them.
 status:
   observedGeneration: 3
   tailnetPrefix: fd7a:115c:a1e0::/48
-  advertisedPrefixes: ["2001:db8:7:1::/80"]   # what to put in autoApprovers
-  routers:                                     # as the tailnet's admin console shows them
+  advertisedPrefixes: ["2001:db8:7:1::/65"]   # what to put in autoApprovers
+  routers:                                     # nodes in the customer's own tailnet
     - hostname: datum-default-location-a-0
       primary: true
     - hostname: datum-default-location-a-1
@@ -164,6 +165,11 @@ status:
 messages rewritten for customers. Reasons only an operator can act on (`ServiceNameTaken`,
 `NoClientPool`, `NoTranslatedPrefix`, `VPCNotFound`) read as `Ready=False`
 `PlatformError` with a generic message.
+
+`status.routers` lists the routers by the hostnames the customer sees in their admin
+console, which they need when approving routes. These are nodes of the customer's own
+tailnet, not Datum's data-plane nodes, so publishing them does not conflict with the
+convention that NSO statuses hide Datum's nodes.
 
 ## Design details
 
@@ -221,28 +227,51 @@ the location's `/64`. It also needs a free `/120` near the top of that `/64` for
 link's client pool. Neither the network's `/48` nor the whole location `/64` can be
 advertised.
 
-- `from: Interfaces`, the default. NSO advertises the smallest set of at most 16 prefixes
-  that covers the network's interface subnets in the location, and keeps it current as
-  subnets come and go. Each change needs route approval in the tailnet, which is why the
-  setup guide asks for `autoApprovers`.
+- `from: Location`, the default. NSO advertises the lower half of the location's `/64`,
+  one `/65`.
 - `from: Prefixes`. The customer lists 1 to 16 prefixes. Each must be inside the network's
   allocation in that location, or the connection reports `PrefixOutsideLocation`.
+
+The lower `/65` works because interface addresses fill the location's `/64` from the
+bottom. NSO requests them from IPAM with no allocation strategy, and IPAM's default is
+first fit. The `/65` therefore covers every interface address the location will hand
+out, and the upper half stays free for Galactic's client pool. The prefix never changes,
+so the tailnet approves it once and a new workload never waits on route approval.
+
+That reasoning holds only while interface allocation stays first fit. NSO should request
+`FirstFit` explicitly on interface address claims rather than rely on IPAM's default.
 
 The chosen set is published as `status.advertisedPrefixes`.
 
 ### Access rules
 
 NSO always writes both policies, because Galactic denies a direction whose policy is
-omitted. Each direction compiles to ordered rules. Every customer rule becomes one
-`Allow`, or a single unconditional `Allow` when `rules` is empty, followed by a final
-`Deny`. `mode: Deny` writes only the `Deny`.
+omitted. Customer rules use the fields Galactic's `TrafficRuleMatch` supports: protocol,
+source and destination CIDRs, and port ranges, using NSO's `PortRange`. Named ports are
+not supported.
 
-Rules use the fields Galactic's `TrafficRuleMatch` supports: protocol, source and
-destination CIDRs, and port ranges, using NSO's `PortRange`. Named ports are not
-supported.
+Galactic traffic policy does not track connections and generates no reverse rules. A
+packet from a workload to a tailnet device is checked against the gVPC-to-tailnet policy
+whether it opens a connection or answers one. So `fromTailnet` and `toTailnet` name who
+opens the connection, and NSO writes the replies for each direction into the other
+policy:
 
-The default is `Allow` in both directions, because the customer's tailnet ACL already
-gates both. The rules narrow it on Datum's side.
+| Customer setting                     | Policy in the same direction       | Reply rule in the other policy              |
+| ------------------------------------ | ---------------------------------- | ------------------------------------------- |
+| `mode: Allow`, no rules              | unconditional `Allow`              | unconditional `Allow`                       |
+| `mode: Allow`, rule (proto, dst port, dst CIDR) | `Allow` matching the rule | `Allow` proto, that source port, from that CIDR |
+| `mode: Deny`                         | nothing                            | nothing                                     |
+
+Each policy then ends with a final `Deny`. Because Galactic cannot tell a reply from a new
+connection, a reply rule also admits a connection opened from that port. With
+`fromTailnet` allowing TCP port 5432, a workload can open a connection to a tailnet device
+if it sends from source port 5432. The [internet egress](internet-egress.md) design
+accepts the same tradeoff.
+
+The default is `Allow` in both directions. It cannot be `Deny` in only one direction
+without breaking the other: under `toTailnet: Deny`, workloads could not answer
+connections that tailnet devices open. The customer's tailnet ACL also gates both
+directions, and the rules narrow access further on Datum's side.
 
 ### Validation
 
@@ -264,23 +293,32 @@ about Galactic force it:
 
 1. A cell's gVPC holds only its location's prefixes, so a connection advertises only one
    location's workloads, and only those workloads can reach the tailnet.
-2. In `Routed` mode every cell holding a connection would route `fd7a:115c:a1e0::/48` into
-   the network's one fabric VRF. A workload in location B could leave through location A's
-   router, which drops the packet as `source_not_advertised`, and the reply would return
-   through B's router. Until Galactic says how a tailnet route stays local to its location,
-   or every router can advertise every location's prefixes, a second connection is refused
-   rather than left half working.
+2. Galactic publishes each accepted edge route as a BGP advertisement carrying the VRF's
+   export route target. Every location of a network shares one fabric identity, so the
+   route reaches every location, and nothing keeps it local. In `Routed` mode every cell
+   holding a connection would announce `fd7a:115c:a1e0::/48` into the network's one VRF.
+   A workload in location B could leave through location A's router, which drops the
+   packet as `source_not_advertised` because it advertises only A's prefixes.
+
+A second connection on the network is therefore refused rather than left half working.
+
+Multi-location needs a Galactic change, either of these:
+
+- a way to keep a tailnet route local to the location that holds it; or
+- letting every location's routers advertise the prefixes of every location of the
+  network, which `PrefixOutsideVPC` refuses today.
 
 `location` is a single field. Multi-location would add `locations` and write one cell
 intent per location.
 
 ### Interaction with internet egress
 
-Tailnet traffic leaves a workload toward an `EdgeRoute` in the network's VRF. Interface
-traffic policy has to classify it as `Private`, not `PublicNAT`, or a network with
-internet access `Disabled` would also lose its tailnet
-([Internet access for a network](internet-egress.md)). Galactic has to confirm this (open
-question 1).
+Tailnet traffic leaves a workload toward an `EdgeRoute` in the network's VRF. Galactic's
+datapath classifies a packet as `PublicNAT` only when its route, or its outer source, is a
+NAT shard's SID, or the route is an egress shard group. Every other route is `Private`.
+An edge route's SID is the provider node's, never a NAT shard's, so tailnet traffic is
+`Private`. A network with internet access `Disabled`
+([Internet access for a network](internet-egress.md)) keeps its tailnet.
 
 ### Deletion
 
@@ -313,7 +351,11 @@ key in Tailscale.
    ships only to staging.
 3. **Secret propagation to cells.** Sync-labelled Secrets must reach the cell namespaces that
    serve networks, not only the edge gateways.
-4. **Galactic confirming that tailnet traffic is `Private`** under interface traffic policy.
+4. **First-fit interface allocation.** NSO requests `FirstFit` on interface address claims
+   ([Advertised prefixes](#advertised-prefixes)).
+
+Multi-location also depends on a Galactic change
+([One location, one connection](#one-location-one-connection)). This version does not.
 
 ## Rollout plan
 
@@ -359,18 +401,24 @@ tests and the staging check.
   are. That works for one location but has no per-location shape. A cell intent matches the
   network load balancer and extends to several locations.
 
-## Open questions
+## Resolved questions
 
-1. **Galactic.** Is tailnet traffic `Private` under interface traffic policy, so that
-   internet access `Disabled` leaves it alone?
-2. **Galactic.** How can a tailnet route stay local to its location, or can every
-   location's routers advertise every location's prefixes? This blocks multi-location.
-3. **NSO IPAM.** Do interface subnets in a location leave the top `/120` free, and is there a
-   stable covering prefix to advertise, so `from: Interfaces` rarely changes?
-4. Should `toTailnet` default to `Deny`? Workloads reaching into a corporate tailnet is the
-   direction customers worry about, though the tailnet ACL already gates it.
-5. Should `status.routers` publish router hostnames? They help a customer approve routes in
-   the admin console, but other NSO statuses hide data-plane nodes.
+Answered from Galactic, NSO and IPAM source. Each answer is folded into the section it
+affects.
+
+1. **Is tailnet traffic `Private` under interface traffic policy?** Yes. See
+   [Interaction with internet egress](#interaction-with-internet-egress).
+2. **Can a tailnet route stay local to its location?** Not today. Edge routes are published
+   network-wide, which confirms the one-connection limit and makes multi-location a
+   Galactic change. See [One location, one connection](#one-location-one-connection).
+3. **Is there a stable prefix to advertise that leaves Galactic's client pool free?** Yes,
+   the lower `/65` of the location's `/64`, given first-fit interface allocation. See
+   [Advertised prefixes](#advertised-prefixes).
+4. **Should `toTailnet` default to `Deny`?** No. Traffic policy is stateless, so that
+   would block replies to connections tailnet devices open. See
+   [Access rules](#access-rules).
+5. **Should `status.routers` publish router hostnames?** Yes. They are nodes of the
+   customer's own tailnet. See [What the customer reads back](#what-the-customer-reads-back).
 
 ## References
 

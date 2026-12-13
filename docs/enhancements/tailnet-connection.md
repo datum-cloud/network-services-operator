@@ -153,11 +153,11 @@ status:
 |                  | `False` `AuthKeyNotFound`         | Create the Secret and key                           |
 |                  | `False` `NetworkAlreadyConnected` | Only one connection per network is allowed          |
 |                  | `False` `AddressOverlap`          | The network's range is inside the tailnet's `/48`   |
-|                  | `False` `PrefixOutsideLocation`   | An explicit prefix is outside the network there     |
-| `Registered`     | `False` `CredentialsRejected`     | Replace a key that expired, was revoked or lacks the tags |
+|                  | `False` `PrefixOutsideLocation`   | An explicit prefix is outside the network there     || `Registered`     | `False` `CredentialsRejected`     | Replace a key that expired, was revoked or lacks the tags |
 | `RoutesApproved` | `False` `NotApproved`             | Approve the routes, or add `autoApprovers`          |
 | `Ready`          | `True` `Ready`                    | None                                                |
 |                  | `False` `NotReady` or `NoPrimary` | Usually transient; the message says which           |
+|                  | `False` `LocationNotSupported`    | The location does not offer tailnet connections yet; recreate the connection in one that does |
 |                  | `False` `PlatformError`           | None; operators are alerted                         |
 |                  | `Unknown` `Pending`               | The location has not reported yet                   |
 
@@ -197,7 +197,11 @@ convention that NSO statuses hide Datum's nodes.
    rules, Secret name), all in `spec`. One intent per (connection, location) pair means
    multi-location later is a matter of writing more intents.
 4. The referenced Secret is labelled for sync, mirrored to the hub and propagated with the
-   intent, the mechanism `SecurityPolicy` Secrets already use.
+   intent, the mechanism `SecurityPolicy` Secrets already use. Several connections, on
+   different networks, can reference one Secret, so the label is reference-counted
+   ([Deletion](#deletion)). Connections use their own sync label, not the gateway's,
+   because the `SecurityPolicy` reconciler strips its label from any Secret no policy
+   references.
 5. The cell controller resolves the `NetworkContext`'s VPC name and UID, computes the
    advertised prefixes, and writes the two `TrafficPolicy`s and then the
    `ExternalTailnet`, all owned by the intent.
@@ -268,10 +272,20 @@ connection, a reply rule also admits a connection opened from that port. With
 if it sends from source port 5432. The [internet egress](internet-egress.md) design
 accepts the same tradeoff.
 
-The default is `Allow` in both directions. It cannot be `Deny` in only one direction
-without breaking the other: under `toTailnet: Deny`, workloads could not answer
-connections that tailnet devices open. The customer's tailnet ACL also gates both
-directions, and the rules narrow access further on Datum's side.
+A reply rule is only as narrow as the rule it answers. `mode: Allow` with no rules writes
+an unconditional reply rule, and a rule without destination ports writes a reply rule
+without source ports. Either one admits every connection of that protocol in the other
+direction, whatever that direction's `mode` says. So `mode: Deny` in one direction denies
+anything only when every rule in the other direction names destination ports. Admission
+refuses `mode: Deny` opposite an `Allow` that has no rules, or has a rule without
+destination ports, rather than accept a setting that denies nothing. A rule for a protocol
+without ports, such as ICMPv6, therefore rules out `Deny` in the other direction in this
+version.
+
+The default is `Allow` with no rules in both directions. A one-way `Deny` needs port rules
+on the other side, so a default of `Deny` in either direction would be refused. The
+customer's tailnet ACL also gates both directions, and the rules narrow access further on
+Datum's side.
 
 ### Validation
 
@@ -280,6 +294,8 @@ directions, and the rules narrow access further on Datum's side.
   that do not overlap `fd7a:115c:a1e0::/48`. These repeat Galactic's own rules, so a bad
   spec fails at admission rather than in a cell.
 - At most one `TailnetConnection` per network.
+- `mode: Deny` in one direction requires the other direction to be `Deny`, or `Allow` with
+  rules that all name destination ports ([Access rules](#access-rules)).
 - The network's IPv6 range must not overlap `fd7a:115c:a1e0::/48`. Networks from the
   tenant pool (`fd20::/20`) never do; a custom `ipam.ipv6Range` might.
 - The requester must be allowed to `get` the referenced Secret, checked with a
@@ -324,9 +340,16 @@ An edge route's SID is the provider node's, never a NAT shard's, so tailnet traf
 
 Deleting the connection deletes its cell intent, which garbage-collects the
 `ExternalTailnet` and both policies in the cell. Galactic then logs the routers out, so
-they leave the tailnet at once. The `NetworkBinding` goes next, and the sync label comes
-off the Secret. NSO never deletes the customer's Secret; the guide tells them to revoke the
-key in Tailscale.
+they leave the tailnet at once. The `NetworkBinding` goes next.
+
+The sync label comes off the Secret only when no remaining connection in the project
+references it. NSO does not remove the label for the connection being deleted. It
+recomputes the set of Secrets referenced by connections that are not being deleted,
+labels those, and removes the label from every other Secret it labelled itself, marked by
+an annotation, as `SecurityPolicy` Secrets are handled today. A key shared by another
+network's connection therefore keeps reaching its cell, and a label the customer set by
+hand is left alone. NSO never deletes the customer's Secret; the guide tells them to
+revoke the key in Tailscale once no connection uses it.
 
 ### Platform integration
 
@@ -361,7 +384,7 @@ Multi-location also depends on a Galactic change
 
 1. Ship the CRD, webhook and control-plane controller behind a feature flag. Cells opt in
    with `tailnet.enabled` in cell controller config. An intent for a cell without it
-   reports `LocationNotSupported`.
+   reports `Ready=False` `LocationNotSupported`.
 2. Enable it in the staging lab once Galactic external mode is packaged. Check against a
    real test tailnet: reach in both directions, ACL denial, route approval, key rotation,
    router failover and deletion.
@@ -414,9 +437,11 @@ affects.
 3. **Is there a stable prefix to advertise that leaves Galactic's client pool free?** Yes,
    the lower `/65` of the location's `/64`, given first-fit interface allocation. See
    [Advertised prefixes](#advertised-prefixes).
-4. **Should `toTailnet` default to `Deny`?** No. Traffic policy is stateless, so that
-   would block replies to connections tailnet devices open. See
-   [Access rules](#access-rules).
+4. **Should `toTailnet` default to `Deny`?** No. Traffic policy is stateless, so the
+   default `fromTailnet` (`Allow`, no rules) writes an unconditional reply rule into the
+   workload-to-tailnet policy, and a `toTailnet: Deny` beside it would deny nothing.
+   Admission refuses that combination; a one-way `Deny` needs port rules on the other side.
+   See [Access rules](#access-rules).
 5. **Should `status.routers` publish router hostnames?** Yes. They are nodes of the
    customer's own tailnet. See [What the customer reads back](#what-the-customer-reads-back).
 

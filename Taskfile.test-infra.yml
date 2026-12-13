@@ -38,7 +38,7 @@ vars:
   # Gateway control-plane version, matching production. The extension-server SDK
   # version is paired with it deliberately, also matching production.
   # renovate: datasource=docker depName=gateway-helm packageName=docker.io/envoyproxy/gateway-helm
-  ENVOY_GATEWAY_VERSION: 1.9.4
+  ENVOY_GATEWAY_VERSION: 1.9.5
   EG_SDK_VERSION: v1.8.1
   # The production edge WAF image, which the data plane references. amd64-only;
   # see docs/testing/e2e-version-pins.md.

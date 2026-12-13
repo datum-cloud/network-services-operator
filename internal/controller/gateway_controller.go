@@ -56,6 +56,7 @@ import (
 	"go.datum.net/network-services-operator/internal/config"
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 	"go.datum.net/network-services-operator/internal/galactic/identifier"
+	"go.datum.net/network-services-operator/internal/util/addressrange"
 	gatewayutil "go.datum.net/network-services-operator/internal/util/gateway"
 	"go.datum.net/network-services-operator/internal/util/resourcename"
 	"go.datum.net/network-services-operator/internal/validation"
@@ -3084,7 +3085,7 @@ func (r *GatewayReconciler) refuseInternalEndpoints(
 	refusal := endpointRefusal{message: errs.ToAggregate().Error()}
 	for _, e := range errs {
 		address := fmt.Sprint(e.BadValue)
-		r, ok := validation.NonPublicAddressRange(address)
+		r, ok := addressrange.RefusedHost(address)
 		if !ok {
 			refusal.nonPublic = nil
 			return refusal

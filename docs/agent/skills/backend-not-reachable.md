@@ -125,6 +125,8 @@ algorithm and health checks instead.
 | Reason | What it means | Whose |
 |---|---|---|
 | `BackendAddressNotPublic` | An origin resolves to a private, loopback or other non-public address, which Datum refuses to connect to. The message names the address | Theirs — point the name at a public address, or use a connector |
+| `BackendHostnameMissing` | An HTTPS origin has no hostname to verify its certificate against, so Datum cannot connect to it | Theirs — set `tls.hostname` on the backend |
+| `BackendPortNotFound` | A backend names a port its endpoints do not serve | Theirs — point the backend at the port the origin listens on |
 | `MultipleNetworks` | The service selects things on more than one network, and a service covers one | Theirs — narrow the selector |
 | `NoServingLocations` | Every location it has something in is out of rotation | Datum's |
 | `NetworkServiceMembersUnreferenced` | More members than Datum is currently sending traffic to; it serves, but not from all | Datum's |

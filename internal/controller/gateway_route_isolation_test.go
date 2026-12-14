@@ -55,8 +55,11 @@ func TestAFailingRouteLeavesTheGatewaysOtherRoutesConverging(t *testing.T) {
 
 	err := reconcile()
 
-	assert.ErrorContains(t, err, "port not found in upstream endpointslice", "the wrong-port route's error")
 	assert.ErrorContains(t, err, "no port name defined in upstream endpointslice", "the unnamed-port route's error")
+	assert.NotContains(t, err.Error(), "test/wrong-port", "the wrong-port route is reported on the route, not as an error")
+	wrongPortRefs := rig.resolvedRefs("wrong-port")
+	require.NotNil(t, wrongPortRefs, "the wrong-port route reports why it is not programmed")
+	assert.Equal(t, routeReasonPortNotFound, wrongPortRefs.Reason)
 
 	var served gatewayv1.HTTPRoute
 	require.NoError(t, rig.upstream.Get(rig.ctx, client.ObjectKey{Namespace: rig.gateway.Namespace, Name: "served"}, &served))

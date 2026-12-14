@@ -94,3 +94,22 @@ Additional constraints:
 - A `backendRef` to a core `Service` when `allowServiceBackends` is off.
 - A `backendRef` to an `EndpointSlice` without a `port`.
 - Any backend in a namespace other than the route's.
+
+
+## ResolvedRefs reasons
+
+When NSO cannot program a route's backend, it sets `ResolvedRefs` to `False` on
+the route's parent status. Besides the standard reasons, it uses two
+implementation-specific reasons, which Gateway API permits. Other routes on the
+same `Gateway` keep working.
+
+- `BackendHostnameMissing`: the backend serves HTTPS and NSO has no hostname to
+  verify its certificate against. Fix it by setting a hostname in a `URLRewrite`
+  filter on the rule, or by setting the
+  `networking.datumapis.com/backend-cert-hostname` annotation on the backend
+  `EndpointSlice`.
+- `PortNotFound`: the `backendRef` port does not appear in the backend
+  `EndpointSlice`. Fix it by pointing the `backendRef` at a port the
+  `EndpointSlice` lists, or by adding that port to the `EndpointSlice`.
+
+The condition clears on its own once the route reconciles cleanly.

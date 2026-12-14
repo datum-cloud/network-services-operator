@@ -841,6 +841,15 @@ const (
 
 	HTTPProxyReasonBackendAddressNotPublic = "BackendAddressNotPublic"
 
+	// HTTPProxyReasonBackendHostnameMissing indicates that an HTTPS backend has
+	// no hostname to verify its certificate against, so the edge cannot connect
+	// to it. Setting tls.hostname on the backend resolves it.
+	HTTPProxyReasonBackendHostnameMissing = "BackendHostnameMissing"
+
+	// HTTPProxyReasonBackendPortNotFound indicates that a backend's port is not
+	// one its backing endpoints serve, so requests to it fail.
+	HTTPProxyReasonBackendPortNotFound = "BackendPortNotFound"
+
 	// This reason is used with the "Accepted" and "Programmed"
 	// conditions when the status is "Unknown" and no controller has reconciled
 	// the HTTPProxy.

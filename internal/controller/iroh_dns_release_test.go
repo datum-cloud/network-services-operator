@@ -258,3 +258,36 @@ func TestIrohDNSRelease_ADeletionReadsTheSetsFromTheAPIServer(t *testing.T) {
 	assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
 	assert.True(t, f.gone())
 }
+
+func (f *irohRelease) stopIrohRoute() {
+	f.t.Helper()
+	var class networkingv1alpha1.ConnectorClass
+	require.NoError(f.t, f.project.Get(f.ctx, client.ObjectKey{Name: f.class}, &class))
+	class.Spec.ControllerName = "networking.datumapis.com/another-controller"
+	require.NoError(f.t, f.project.Update(f.ctx, &class))
+}
+
+func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode   connectorbinding.Mode
+		change func(*irohRelease)
+	}{
+		"its class stops the iroh route after a key change": {connectorbinding.Observe, func(f *irohRelease) {
+			f.report(f.boundKey(2))
+			f.stopIrohRoute()
+		}},
+		"its new key has no binding in enforce mode": {connectorbinding.Enforce, func(f *irohRelease) { f.report(f.unboundKey(2)) }},
+		"it has no key":                              {connectorbinding.Observe, func(f *irohRelease) { f.report(nil) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, tc.mode)
+			foreign := f.foreignSet()
+			tc.change(f)
+
+			f.reconcile()
+
+			assert.Empty(t, f.claimed())
+			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+		})
+	}
+}

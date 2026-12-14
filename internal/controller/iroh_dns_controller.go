@@ -132,7 +132,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	}
 	if !matches {
 		// Class doesn't route here. If we previously held a claim, release it.
-		return ctrl.Result{}, r.releaseIfOwner(ctx, &connector)
+		return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, "")
 	}
 
 	if !controllerutil.ContainsFinalizer(&connector, irohDNSFinalizer) {
@@ -145,7 +145,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 
 	verdict := connectorbinding.VerifyStatus(string(connector.UID), &connector.Status)
 	if r.Config.Connector.KeyBinding.Enforcing() && verdict != connectorbinding.Verified {
-		if err := r.releaseIfOwner(ctx, &connector); err != nil {
+		if err := r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
@@ -156,7 +156,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	if !ok {
-		if err := r.releaseIfOwner(ctx, &connector); err != nil {
+		if err := r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 		reason, message := irohUnpublishedReason(&connector)
@@ -261,7 +261,7 @@ func (r *IrohDNSReconciler) displacesClaim(desired, existing *dnsv1alpha1.DNSRec
 		existing.Labels[irohDNSKeyBindingLabel] != string(connectorbinding.Verified)
 }
 
-// handleDeletion releases the claim (if held) and removes the finalizer.
+// handleDeletion releases every claim and removes the finalizer.
 func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
@@ -274,38 +274,6 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
-}
-
-// releaseIfOwner deletes the DNSRecordSet for this Connector's endpoint id
-// only if we currently hold the claim. Otherwise it's a no-op (the foreign
-// owner manages the record's lifecycle).
-//
-// We compute the DNSRecordSet name from the Connector's status — if the
-// status is empty we have no z32 to derive, which means we never could
-// have created a record in the first place, so there's nothing to release.
-func (r *IrohDNSReconciler) releaseIfOwner(ctx context.Context, connector *networkingv1alpha1.Connector) error {
-	z32, err := connectorEndpointZ32(connector)
-	if err != nil || z32 == "" {
-		return nil
-	}
-	key := client.ObjectKey{
-		Namespace: r.Config.Connector.Iroh.DNSZoneRef.Namespace,
-		Name:      irohDNSRecordSetName(z32),
-	}
-	var existing dnsv1alpha1.DNSRecordSet
-	if err := r.Downstream.GetClient().Get(ctx, key, &existing); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get DNSRecordSet for release: %w", err)
-	}
-	if existing.Labels[irohDNSClaimedByUIDLabel] != string(connector.UID) {
-		return nil
-	}
-	if err := r.Downstream.GetClient().Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete DNSRecordSet: %w", err)
-	}
-	return nil
 }
 
 func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, connector *networkingv1alpha1.Connector, keep string) error {

@@ -279,7 +279,7 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 			f.stopIrohRoute()
 		}},
 		"its new key has no binding in enforce mode": {connectorbinding.Enforce, func(f *irohRelease) { f.report(f.unboundKey(2)) }},
-		"it has no key":                              {connectorbinding.Observe, func(f *irohRelease) { f.report(nil) }},
+		"it has no key": {connectorbinding.Observe, func(f *irohRelease) { f.report(nil) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohRelease(t, tc.mode)
@@ -344,4 +344,35 @@ func TestIrohDNSRelease_ASetChangedSinceTheListStays(t *testing.T) {
 	var drs dnsv1alpha1.DNSRecordSet
 	require.NoError(t, f.records.Get(f.ctx, old, &drs), "a set another Connector took over must stay")
 	assert.Equal(t, holderUID, drs.Labels[irohDNSClaimedByUIDLabel])
+}
+
+type releaseCase struct {
+	deleted bool
+	want    func(*irohRelease) []string
+}
+
+func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
+	for name, tc := range map[string]releaseCase{
+		"at a key change":                  {false, func(f *irohRelease) []string { return []string{f.setOf(2)} }},
+		"at a deletion after a key change": {true, func(*irohRelease) []string { return []string{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			f.report(f.boundKey(2))
+			if tc.deleted {
+				f.deleteConnector()
+			}
+			f.intercept(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					require.NoError(t, c.Delete(ctx, obj))
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+
+			f.reconcile()
+
+			assert.Equal(t, tc.want(f), f.claimed())
+			assert.Equal(t, tc.deleted, f.gone())
+		})
+	}
 }

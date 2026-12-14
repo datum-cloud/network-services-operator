@@ -290,7 +290,7 @@ func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Rea
 			continue
 		}
 		log.FromContext(ctx).Info("releasing iroh DNS record", "dnsRecordSet", client.ObjectKeyFromObject(drs).String())
-		if err := r.Downstream.GetClient().Delete(ctx, drs, client.Preconditions{UID: &drs.UID, ResourceVersion: &drs.ResourceVersion}); err != nil {
+		if err := r.Downstream.GetClient().Delete(ctx, drs, client.Preconditions{UID: &drs.UID, ResourceVersion: &drs.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete DNSRecordSet %s: %w", drs.Name, err)
 		}
 	}

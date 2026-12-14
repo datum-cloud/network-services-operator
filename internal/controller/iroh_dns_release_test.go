@@ -316,3 +316,32 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 
 	assert.Equal(t, []string{f.setOf(2)}, f.claimed(), "the old set goes once the new one is written")
 }
+
+func TestIrohDNSRelease_ASetChangedSinceTheListStays(t *testing.T) {
+	f := newIrohRelease(t, connectorbinding.Observe)
+	old := client.ObjectKey{Namespace: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace, Name: f.setOf(1)}
+	f.report(f.boundKey(2))
+	raced := false
+	f.intercept(interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if !raced {
+				raced = true
+				var drs dnsv1alpha1.DNSRecordSet
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), &drs))
+				drs.Labels[irohDNSClaimedByUIDLabel] = holderUID
+				require.NoError(t, c.Update(ctx, &drs))
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+
+	_, err := f.r.Reconcile(f.ctx, f.request())
+
+	require.True(t, raced, "the release deletes the set of the old key")
+	assert.True(t, apierrors.IsConflict(err), "the delete must answer Conflict: %v", err)
+	f.reconcile()
+	assert.Equal(t, []string{f.setOf(2)}, f.claimed())
+	var drs dnsv1alpha1.DNSRecordSet
+	require.NoError(t, f.records.Get(f.ctx, old, &drs), "a set another Connector took over must stay")
+	assert.Equal(t, holderUID, drs.Labels[irohDNSClaimedByUIDLabel])
+}

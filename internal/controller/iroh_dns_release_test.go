@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package controller
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	dnsv1alpha1 "go.miloapis.com/dns/api/v1alpha1"
+
+	networkingv1alpha1 "go.datum.net/network-services-operator/api/v1alpha1"
+	"go.datum.net/network-services-operator/internal/connectorbinding"
+	"go.datum.net/network-services-operator/internal/iroh"
+)
+
+const releaseProject = "release-project"
+
+type irohRelease struct {
+	t   *testing.T
+	ctx context.Context
+
+	scheme  *runtime.Scheme
+	project client.Client
+	records client.WithWatch
+
+	r         *IrohDNSReconciler
+	class     string
+	connector client.ObjectKey
+	uid       string
+}
+
+func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
+	t.Helper()
+	started := sharedPlanes(t)
+	s := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(s))
+	require.NoError(t, networkingv1alpha1.AddToScheme(s))
+	require.NoError(t, dnsv1alpha1.AddToScheme(s))
+	project, err := client.New(started[0].config, client.Options{Scheme: s})
+	require.NoError(t, err)
+	records, err := client.NewWithWatch(started[1].config, client.Options{Scheme: s})
+	require.NoError(t, err)
+
+	suffix := scenarioSuffix(t)
+	f := &irohRelease{t: t, ctx: context.Background(), scheme: s, project: project, records: records, class: "iroh-" + suffix}
+
+	provider := &staticProvider{clusters: map[string]cluster.Cluster{
+		releaseProject: &planeCluster{scheme: s, client: project},
+	}}
+	mgr, err := mcmanager.New(started[0].config, provider, ctrl.Options{
+		Scheme:     s,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	require.NoError(t, err)
+	f.r = newReconciler()
+	f.r.mgr = mgr
+	f.r.Config.Connector.KeyBinding = mode
+	f.r.Config.Connector.Iroh.DNSZoneRef.Namespace = "dns-" + suffix
+	f.r.Downstream = &planeCluster{scheme: s, client: records}
+
+	require.NoError(t, records.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace}}))
+	require.NoError(t, project.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "proj-" + suffix}}))
+	require.NoError(t, project.Create(f.ctx, &networkingv1alpha1.ConnectorClass{
+		ObjectMeta: metav1.ObjectMeta{Name: f.class},
+		Spec:       networkingv1alpha1.ConnectorClassSpec{ControllerName: "networking.datumapis.com/datum-connect"},
+	}))
+	connector := &networkingv1alpha1.Connector{
+		ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: "proj-" + suffix, Finalizers: []string{irohDNSFinalizer}},
+		Spec:       networkingv1alpha1.ConnectorSpec{ConnectorClassName: f.class},
+	}
+	require.NoError(t, project.Create(f.ctx, connector))
+	f.connector = client.ObjectKeyFromObject(connector)
+	f.uid = string(connector.UID)
+
+	f.report(f.boundKey(1))
+	f.reconcile()
+	require.Equal(t, []string{f.setOf(1)}, f.claimed(), "the Connector publishes the record set of its key")
+	return f
+}
+
+func releaseTestKey(seed byte) (string, ed25519.PrivateKey) {
+	priv := ed25519.NewKeyFromSeed(slices.Repeat([]byte{seed}, ed25519.SeedSize))
+	return hex.EncodeToString(priv.Public().(ed25519.PublicKey)), priv
+}
+
+func (f *irohRelease) unboundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
+	id, _ := releaseTestKey(seed)
+	return &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
+		Id:        id,
+		HomeRelay: testRelayURL,
+		Addresses: []networkingv1alpha1.PublicKeyConnectorAddress{{Address: testPublicIPv4, Port: 4433}},
+	}
+}
+
+func (f *irohRelease) boundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
+	publicKey := f.unboundKey(seed)
+	_, priv := releaseTestKey(seed)
+	publicKey.Binding = &networkingv1alpha1.ConnectorKeyBinding{
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, connectorbinding.Message(f.uid, publicKey.Id))),
+	}
+	return publicKey
+}
+
+func (f *irohRelease) setOf(seed byte) string {
+	f.t.Helper()
+	id, _ := releaseTestKey(seed)
+	z32, err := iroh.EndpointHexToZ32(id)
+	require.NoError(f.t, err)
+	return irohDNSRecordSetName(z32)
+}
+
+func (f *irohRelease) report(publicKey *networkingv1alpha1.ConnectorConnectionDetailsPublicKey) {
+	f.t.Helper()
+	var c networkingv1alpha1.Connector
+	require.NoError(f.t, f.project.Get(f.ctx, f.connector, &c))
+	c.Status.ConnectionDetails = nil
+	if publicKey != nil {
+		c.Status.ConnectionDetails = &networkingv1alpha1.ConnectorConnectionDetails{
+			Type:      networkingv1alpha1.PublicKeyConnectorConnectionType,
+			PublicKey: publicKey,
+		}
+	}
+	require.NoError(f.t, f.project.Status().Update(f.ctx, &c))
+}
+
+func (f *irohRelease) request() mcreconcile.Request {
+	return mcreconcile.Request{ClusterName: releaseProject, Request: ctrl.Request{NamespacedName: f.connector}}
+}
+
+func (f *irohRelease) reconcile() {
+	f.t.Helper()
+	_, err := f.r.Reconcile(f.ctx, f.request())
+	require.NoError(f.t, err)
+}
+
+func (f *irohRelease) claimed() []string {
+	f.t.Helper()
+	var list dnsv1alpha1.DNSRecordSetList
+	require.NoError(f.t, f.records.List(f.ctx, &list,
+		client.InNamespace(f.r.Config.Connector.Iroh.DNSZoneRef.Namespace),
+		client.MatchingLabels{irohDNSClaimedByUIDLabel: f.uid}))
+	names := make([]string, 0, len(list.Items))
+	for _, drs := range list.Items {
+		names = append(names, drs.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (f *irohRelease) foreignSet() client.ObjectKey {
+	f.t.Helper()
+	drs := &dnsv1alpha1.DNSRecordSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "iroh-of-another-connector",
+			Namespace: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
+				irohDNSClaimedByUIDLabel:       holderUID,
+				irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(releaseProject),
+				irohDNSConnectorNamespaceLabel: f.connector.Namespace,
+				irohDNSConnectorNameLabel:      "another",
+			},
+		},
+		Spec: dnsv1alpha1.DNSRecordSetSpec{
+			DNSZoneRef: corev1.LocalObjectReference{Name: f.r.Config.Connector.Iroh.DNSZoneRef.Name},
+			RecordType: dnsv1alpha1.RRTypeTXT,
+			Records:    []dnsv1alpha1.RecordEntry{{Name: "_iroh.another", TXT: &dnsv1alpha1.TXTRecordSpec{Content: "relay=" + testRelayURL}}},
+		},
+	}
+	require.NoError(f.t, f.records.Create(f.ctx, drs))
+	return client.ObjectKeyFromObject(drs)
+}
+
+func (f *irohRelease) exists(key client.ObjectKey) bool {
+	f.t.Helper()
+	err := f.records.Get(f.ctx, key, &dnsv1alpha1.DNSRecordSet{})
+	require.NoError(f.t, client.IgnoreNotFound(err))
+	return err == nil
+}
+
+func TestIrohDNSRelease_AKeyChangeReleasesTheSetOfTheOldKey(t *testing.T) {
+	for _, mode := range []connectorbinding.Mode{connectorbinding.Observe, connectorbinding.Enforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newIrohRelease(t, mode)
+			foreign := f.foreignSet()
+
+			f.report(f.boundKey(2))
+			f.reconcile()
+
+			assert.Equal(t, []string{f.setOf(2)}, f.claimed())
+			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+		})
+	}
+}

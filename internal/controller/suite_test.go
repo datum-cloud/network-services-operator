@@ -47,6 +47,10 @@ var planes = sync.OnceValues(func() ([]plane, error) {
 	if err := locationsv1alpha1.AddToScheme(testScheme); err != nil {
 		return nil, err
 	}
+	dnsModule, err := goModuleDir("go.miloapis.com/dns")
+	if err != nil {
+		return nil, err
+	}
 
 	started := make([]plane, 0, 2)
 	for range 2 {
@@ -54,6 +58,7 @@ var planes = sync.OnceValues(func() ([]plane, error) {
 			CRDDirectoryPaths: []string{
 				filepath.Join("..", "..", "config", "crd", "bases"),
 				filepath.Join("..", "..", "bin", "crds", "locations"),
+				filepath.Join(dnsModule, "config", "crd", "bases", "dns.networking.miloapis.com_dnsrecordsets.yaml"),
 			},
 			ErrorIfCRDPathMissing: true,
 		}

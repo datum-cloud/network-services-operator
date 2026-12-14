@@ -164,7 +164,10 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	}
 
 	desired.Labels[irohDNSKeyBindingLabel] = string(verdict)
-	return ctrl.Result{}, r.applyClaim(ctx, cl, &connector, desired)
+	if err := r.applyClaim(ctx, cl, &connector, desired); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, r.releaseClaims(ctx, &connector, desired.Name)
 }
 
 // applyClaim implements the claim-then-write loop:
@@ -301,6 +304,27 @@ func (r *IrohDNSReconciler) releaseIfOwner(ctx context.Context, connector *netwo
 	}
 	if err := r.Downstream.GetClient().Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete DNSRecordSet: %w", err)
+	}
+	return nil
+}
+
+func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, connector *networkingv1alpha1.Connector, keep string) error {
+	var claimed dnsv1alpha1.DNSRecordSetList
+	if err := r.Downstream.GetClient().List(ctx, &claimed,
+		client.InNamespace(r.Config.Connector.Iroh.DNSZoneRef.Namespace),
+		client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)},
+	); err != nil {
+		return fmt.Errorf("list DNSRecordSets claimed by the Connector: %w", err)
+	}
+	for i := range claimed.Items {
+		drs := &claimed.Items[i]
+		if drs.Name == keep {
+			continue
+		}
+		log.FromContext(ctx).Info("releasing iroh DNS record", "dnsRecordSet", client.ObjectKeyFromObject(drs).String())
+		if err := r.Downstream.GetClient().Delete(ctx, drs); err != nil {
+			return fmt.Errorf("delete DNSRecordSet %s: %w", drs.Name, err)
+		}
 	}
 	return nil
 }

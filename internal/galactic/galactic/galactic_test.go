@@ -90,8 +90,6 @@ func TestInterfaceNames(t *testing.T) {
 		want string
 	}{
 		{"host", HostInterfaceName("jU", "1a"), "G0000000jU01aH"},
-		{"guest", GuestInterfaceName("jU", "1a"), "G0000000jU01aG"},
-		{"vrf", VRFInterfaceName("jU"), "G0000000jUV"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -102,39 +100,6 @@ func TestInterfaceNames(t *testing.T) {
 				t.Errorf("interface name %q exceeds the 15 character kernel limit", test.got)
 			}
 		})
-	}
-}
-
-func TestSplitAdvertisementName(t *testing.T) {
-	tests := []struct {
-		input         string
-		vpc           string
-		vpcAttachment string
-		ok            bool
-	}{
-		{"e008-d54-compute-c21d3c-us-east-1-staging-lab", "eV2", "T2", true},
-		{"e007-d53-edge-567e29-us-east-1", "eV1", "T1", true},
-		{"e008-d54", "", "", false},
-		{"-d54-worker", "", "", false},
-		{"e008--worker", "", "", false},
-	}
-	for _, test := range tests {
-		t.Run(test.input, func(t *testing.T) {
-			vpc, vpcAttachment, ok := SplitAdvertisementName(test.input)
-			if vpc != test.vpc || vpcAttachment != test.vpcAttachment || ok != test.ok {
-				t.Errorf("got (%q, %q, %v), want (%q, %q, %v)",
-					vpc, vpcAttachment, ok, test.vpc, test.vpcAttachment, test.ok)
-			}
-		})
-	}
-}
-
-func TestAdvertisementNameEncodesBase62IdentityAsHex(t *testing.T) {
-	if got, want := AdvertisementName("eV2", "T2"), "e008-d54"; got != want {
-		t.Errorf("AdvertisementName() = %q, want %q", got, want)
-	}
-	if got := AdvertisementName("not-valid!", "T2"); got != "" {
-		t.Errorf("AdvertisementName() with invalid VPC = %q, want empty", got)
 	}
 }
 

@@ -918,6 +918,9 @@ func controllerRegistrations(
 				DownstreamCluster: deps.downstreamCluster,
 			}).SetupWithManager(mgr)
 		}},
+		{"policy-target-owner", true, func() error {
+			return (&controller.PolicyTargetOwnerReconciler{}).SetupWithManager(mgr)
+		}},
 		{"downstream-certificate-solver", serverConfig.Gateway.EnableDownstreamCertificateSolver, func() error {
 			return (&controller.GatewayDownstreamCertificateSolverReconciler{
 				Config:            serverConfig,

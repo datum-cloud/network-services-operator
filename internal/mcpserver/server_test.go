@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,7 @@ func TestTheServersOwnCredentialsNeverReachACallersRead(t *testing.T) {
 	assert.Empty(t, cfg.Password)
 	assert.Empty(t, cfg.CertFile)
 	assert.Empty(t, cfg.KeyFile)
+	assert.Equal(t, "test", cfg.UserAgent)
 
 	assert.Equal(t, base.BearerToken, "the-servers-own-token", "the base config must not be mutated")
 }
@@ -119,4 +121,14 @@ func TestAToolCallWithoutCredentialsBlamesTheClient(t *testing.T) {
 	_, err = CallerConfig(noProject, base, "test")()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), ProjectHeader)
+}
+
+func TestUserAgent(t *testing.T) {
+	platform := " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+
+	assert.Equal(t, "datum-alb-mcp/v1.2.3"+platform, UserAgent("datum-alb-mcp", "v1.2.3", "0.1.0"))
+	assert.Equal(t, "datum-alb-mcp/0.1.0"+platform, UserAgent("datum-alb-mcp", "", "0.1.0"),
+		"a binary built without a stamped version falls back to its own constant")
+	assert.Equal(t, "datum-alb-mcp/dev"+platform, UserAgent("datum-alb-mcp", "", ""))
+	assert.Equal(t, "datum-alb-mcp/v1.2.3evil"+platform, UserAgent("datum-alb-mcp", "v1.2.3 (evil)/", "0.1.0"))
 }

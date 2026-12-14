@@ -1,4 +1,6 @@
 import {
+  hasActiveEntitlement,
+  toConnectClients,
   toHTTPProxyList,
   toNetwork,
   toNetworkInterfaceList,
@@ -10,7 +12,11 @@ import {
   toSubnetList,
 } from '../adapter';
 import type {
+  RawConnectGatewayPlacement,
+  RawConnectNetworkBinding,
+  RawConnector,
   RawHTTPProxyList,
+  RawServiceEntitlement,
   RawNetwork,
   RawNetworkInterface,
   RawNetworkInterfaceList,
@@ -22,6 +28,7 @@ import type {
   RawSubnetList,
 } from '../adapter';
 import type {
+  ConnectClient,
   HTTPProxy,
   Network,
   NetworkInterface,
@@ -179,6 +186,63 @@ export function useNetworkInterfaces(
     enabled: !!projectId && !!networkName,
     queryFn: () => fetchNetworkInterfaces(projectId as string, networkName as string),
     refetchInterval: options?.refetchInterval ?? REFETCH_INTERVAL_MS,
+    retry: false,
+  });
+}
+
+const CONNECT_SERVICE_NAME = 'connect.datumapis.com';
+const SERVICEENTITLEMENTS_PATH = '/apis/services.miloapis.com/v1alpha1/serviceentitlements';
+const CONNECT_BASE = '/apis/connect.datumapis.com/v1alpha1/namespaces/default';
+const CONNECTNETWORKBINDINGS_PATH = `${CONNECT_BASE}/connectnetworkbindings`;
+const CONNECTORS_PATH = `${CONNECT_BASE}/connectors`;
+const CONNECTGATEWAYPLACEMENTS_PATH = `${CONNECT_BASE}/connectgatewayplacements`;
+
+async function listIfServed<T>(projectId: string, path: string): Promise<T[] | null> {
+  const items: T[] = [];
+  let next: string | undefined;
+  try {
+    for (let page = 0; page < NETWORKINTERFACE_MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({ limit: String(NETWORKINTERFACE_PAGE_SIZE) });
+      if (next) params.set('continue', next);
+      const body = await proxyFetch<{ items?: T[]; metadata?: { continue?: string } }>(
+        projectId,
+        `${path}?${params.toString()}`
+      );
+      items.push(...(body.items ?? []));
+      next = body.metadata?.continue;
+      if (!next) break;
+    }
+    return items;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+    throw error;
+  }
+}
+
+async function fetchConnectClients(projectId: string, networkName: string): Promise<ConnectClient[] | null> {
+  const entitlements = await listIfServed<RawServiceEntitlement>(projectId, SERVICEENTITLEMENTS_PATH);
+  if (!entitlements || !hasActiveEntitlement(entitlements, CONNECT_SERVICE_NAME)) return null;
+
+  const bindings = await listIfServed<RawConnectNetworkBinding>(projectId, CONNECTNETWORKBINDINGS_PATH);
+  if (!bindings) return null;
+  if (!bindings.some((b) => b.spec?.networkRef === networkName)) return [];
+
+  const [connectors, placements] = await Promise.all([
+    listIfServed<RawConnector>(projectId, CONNECTORS_PATH),
+    listIfServed<RawConnectGatewayPlacement>(projectId, CONNECTGATEWAYPLACEMENTS_PATH),
+  ]);
+  return toConnectClients(networkName, bindings, connectors ?? [], placements ?? []);
+}
+
+export function useConnectClients(
+  projectId: string | undefined,
+  networkName: string | undefined
+): UseQueryResult<ConnectClient[] | null, ApiError> {
+  return useQuery({
+    queryKey: [PLUGIN_ID, 'connectClients', projectId, networkName],
+    enabled: !!projectId && !!networkName,
+    queryFn: () => fetchConnectClients(projectId as string, networkName as string),
+    refetchInterval: REFETCH_INTERVAL_MS,
     retry: false,
   });
 }

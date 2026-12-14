@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -127,7 +128,27 @@ func TestExitCodesNameThisPlugin(t *testing.T) {
 	r := run(t, newTestClient(t), "", "nope")
 	assert.Equal(t, util.ExitUsage, r.code)
 	assert.Contains(t, r.err, "NETWORK_USAGE")
-	assert.Contains(t, util.UserAgent(), "datumctl-network")
+	assert.Equal(t, "datumctl-network/dev ("+runtime.GOOS+"/"+runtime.GOARCH+")", util.UserAgent())
+}
+
+func TestUserAgentCarriesTheStampedVersion(t *testing.T) {
+	platform := " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+
+	t.Cleanup(func() {
+		Version = "dev"
+		Command()
+	})
+	Version = "v0.37.0"
+	Command()
+	assert.Equal(t, "datumctl-network/v0.37.0"+platform, util.UserAgent())
+
+	Version = "v0.37.0 (dirty)"
+	Command()
+	assert.Equal(t, "datumctl-network/v0.37.0dirty"+platform, util.UserAgent())
+
+	Version = ""
+	Command()
+	assert.Equal(t, "datumctl-network/dev"+platform, util.UserAgent())
 }
 
 func TestCreateMakesAnIPv6OnlyNetwork(t *testing.T) {

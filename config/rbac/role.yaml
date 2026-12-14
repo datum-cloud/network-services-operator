@@ -181,6 +181,8 @@ rules:
 - apiGroups:
   - galactic.datumapis.com
   resources:
+  - edgeattachments
+  - edgeservices
   - networkfabricidentities
   - networkgateways
   - serviceendpointproducerreports

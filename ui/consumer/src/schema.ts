@@ -485,3 +485,23 @@ export function nlbReadyStatusToLabel(status: NetworkReadyStatus, reason: string
   if (status === 'False') return (reason && NLB_READY_REASON_COPY[reason]) ?? reason ?? 'Not ready';
   return 'Unknown';
 }
+
+export const connectClientSchema = z.object({
+  uid: z.string(),
+  bindingName: z.string(),
+  connectorName: z.string(),
+  addressRange: z.string().optional(),
+  region: z.string().optional(),
+  authorized: z.boolean(),
+  authorizedSince: z.coerce.date().optional(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export type ConnectClient = z.infer<typeof connectClientSchema>;
+
+export function connectReasonToLabel(reason: string | undefined): string {
+  if (!reason) return 'Waiting for authorization';
+  const words = reason.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

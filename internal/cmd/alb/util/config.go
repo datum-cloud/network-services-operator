@@ -4,6 +4,8 @@ package util
 
 import (
 	"fmt"
+	goruntime "runtime"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -43,6 +45,30 @@ func NewScheme() (*runtime.Scheme, error) {
 	return scheme, nil
 }
 
+var pluginVersion string
+
+// SetVersion records the version the plugin binary was stamped with.
+func SetVersion(v string) { pluginVersion = v }
+
 func UserAgent() string {
-	return "datumctl-" + brand.Command
+	return ProductUserAgent("datumctl-"+brand.Command, pluginVersion)
+}
+
+// ProductUserAgent formats the User-Agent a Datum client sends:
+// "<product>/<version> (<GOOS>/<GOARCH>)". The platform names the client behind
+// every API call from the first product token alone, so version is reduced to
+// characters that cannot end that token early, and is "dev" when nothing is left.
+func ProductUserAgent(product, version string) string {
+	version = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '+', r == '-':
+			return r
+		}
+		return -1
+	}, version)
+	if version == "" {
+		version = "dev"
+	}
+	return fmt.Sprintf("%s/%s (%s/%s)", product, version, goruntime.GOOS, goruntime.GOARCH)
 }

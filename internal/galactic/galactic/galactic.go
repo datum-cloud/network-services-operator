@@ -16,17 +16,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 // Package galactic is the vocabulary this operator shares with the galactic
-// data plane: the CNI conflist a NetworkAttachmentDefinition carries, the
-// kernel interface names derived from a (vpc, attachment) pair, and the
-// BGPAdvertisement annotations galactic publishes back.
+// data plane: the CNI conflist a NetworkAttachmentDefinition carries and the
+// host interface name derived from a (vpc, attachment) pair.
 package galactic
 
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
-
-	"go.datum.net/network-services-operator/internal/galactic/identifier"
 )
 
 const (
@@ -53,27 +49,6 @@ const (
 
 	// SystemNamespace holds the BGP CRDs the chain reads and writes.
 	SystemNamespace = "galactic-system"
-)
-
-const (
-	// AnnotationNetNS is the BGPAdvertisement annotation key prefix carrying a
-	// container's netns path.
-	AnnotationNetNS = "galactic.datum.net/netns"
-
-	// AnnotationAllocatedSubnetIPv6 is the annotation key prefix carrying a
-	// container's allocated IPv6 pod subnet.
-	AnnotationAllocatedSubnetIPv6 = "galactic.datum.net/allocated-subnet-ipv6"
-
-	// AnnotationAllocatedSubnetIPv4 is the annotation key prefix carrying a
-	// container's allocated IPv4 pod address.
-	AnnotationAllocatedSubnetIPv4 = "galactic.datum.net/allocated-subnet-ipv4"
-
-	// AnnotationNoAddressing marks an advertisement whose guest manages its own
-	// addressing, so an empty prefix list is intentional.
-	AnnotationNoAddressing = "galactic.datum.net/no-addressing"
-
-	// ConditionAdvertised is set on a BGPAdvertisement from live GoBGP state.
-	ConditionAdvertised = "Advertised"
 )
 
 // NetConfList is a CNI conflist, the payload of a NAD's spec.config.
@@ -173,60 +148,4 @@ func ConflistJSON(
 // HostInterfaceName returns the host-side veth or tap device name.
 func HostInterfaceName(vpc, vpcAttachment string) string {
 	return fmt.Sprintf("G%09s%03sH", vpc, vpcAttachment)
-}
-
-// GuestInterfaceName returns the guest-side veth device name.
-func GuestInterfaceName(vpc, vpcAttachment string) string {
-	return fmt.Sprintf("G%09s%03sG", vpc, vpcAttachment)
-}
-
-// VRFInterfaceName returns the VRF device name, which is per-VPC rather than
-// per-attachment.
-func VRFInterfaceName(vpc string) string {
-	return fmt.Sprintf("G%09sV", vpc)
-}
-
-// AdvertisementName returns the hex-encoded identity prefix shared by every
-// node-qualified BGPAdvertisement galactic derives from an attachment.
-func AdvertisementName(vpc, vpcAttachment string) string {
-	vpcHex, err := identifier.Base62ToHex(vpc)
-	if err != nil {
-		return ""
-	}
-	attachmentHex, err := identifier.Base62ToHex(vpcAttachment)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%s-%s", vpcHex, attachmentHex)
-}
-
-// SplitAdvertisementName recovers the base62 (vpc, attachment) pair from a
-// current node-qualified advertisement name.
-func SplitAdvertisementName(name string) (vpc, vpcAttachment string, ok bool) {
-	parts := strings.SplitN(name, "-", 3)
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return "", "", false
-	}
-	vpc, err := identifier.HexToBase62(parts[0])
-	if err != nil || vpc == "" {
-		return "", "", false
-	}
-	vpcAttachment, err = identifier.HexToBase62(parts[1])
-	if err != nil || vpcAttachment == "" {
-		return "", "", false
-	}
-	return vpc, vpcAttachment, true
-}
-
-// AllocatedSubnets returns every allocated subnet recorded on an advertisement,
-// across both families and every container ID.
-func AllocatedSubnets(annotations map[string]string) []string {
-	var subnets []string
-	for key, value := range annotations {
-		if strings.HasPrefix(key, AnnotationAllocatedSubnetIPv6+".") ||
-			strings.HasPrefix(key, AnnotationAllocatedSubnetIPv4+".") {
-			subnets = append(subnets, value)
-		}
-	}
-	return subnets
 }

@@ -519,6 +519,10 @@ func TestGenerateHtpasswd(t *testing.T) {
 	assert.Equal(t, "my-app", policy.Name)
 	require.NotNil(t, policy.Spec.BasicAuth)
 	assert.Equal(t, gatewayv1.ObjectName("my-app-basic-auth"), policy.Spec.BasicAuth.Users.Name)
+	require.Len(t, policy.Spec.TargetRefs, 1)
+	assert.Equal(t, gatewayv1.Kind(httpRouteKind), policy.Spec.TargetRefs[0].Kind)
+	assert.Equal(t, gatewayv1.ObjectName("my-app"), policy.Spec.TargetRefs[0].Name)
+	assert.Nil(t, policy.Spec.TargetRefs[0].SectionName)
 }
 
 func TestParseHeaderArg(t *testing.T) {

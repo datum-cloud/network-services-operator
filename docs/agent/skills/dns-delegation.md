@@ -64,6 +64,10 @@ the advice above applies, and the record goes at that time.
 a DNS problem rather than a load balancer one. Name the boundary and hand off to
 the DNS tools with the zone's name.
 
+One cause is a zone refused as `DNSZoneInUse`: a zone in another project
+already holds the domain, a parent, or a child of it. The DNS tools explain
+that case and what the customer can do about it.
+
 Do not try to diagnose a zone from the load balancer. If the project is not
 entitled to Datum's DNS at all, say so — the honest answer is that Datum is not
 their DNS provider, and give them the record to create with whoever is.

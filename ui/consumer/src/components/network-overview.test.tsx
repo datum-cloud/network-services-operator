@@ -8,12 +8,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useSubnets: vi.fn(), useNetworkInterfaces: vi.fn(), useNetworkServices: vi.fn() };
+  return {
+    ...actual,
+    useSubnets: vi.fn(),
+    useNetworkInterfaces: vi.fn(),
+    useNetworkServices: vi.fn(),
+    useConnectClients: vi.fn(),
+  };
 });
 
 const useSubnetsMock = vi.mocked(api.useSubnets);
 const useNetworkInterfacesMock = vi.mocked(api.useNetworkInterfaces);
 const useNetworkServicesMock = vi.mocked(api.useNetworkServices);
+const useConnectClientsMock = vi.mocked(api.useConnectClients);
 
 function result<T>(data: T, isLoading = false) {
   return { data, isLoading, error: null, refetch: vi.fn() } as never;
@@ -83,6 +90,7 @@ beforeEach(() => {
   useSubnetsMock.mockReset().mockReturnValue(result([]));
   useNetworkInterfacesMock.mockReset().mockReturnValue(result([]));
   useNetworkServicesMock.mockReset().mockReturnValue(result([]));
+  useConnectClientsMock.mockReset().mockReturnValue(result(null));
 });
 
 describe('NetworkOverview', () => {
@@ -141,5 +149,34 @@ describe('NetworkOverview', () => {
     renderOverview();
 
     expect(screen.getByText(/Not in any region yet/)).toBeInTheDocument();
+  });
+
+  it('shows Connect clients below the regions when Connect is enabled', () => {
+    useConnectClientsMock.mockReturnValue(
+      result([
+        {
+          uid: 'poc-binding',
+          bindingName: 'poc-binding',
+          connectorName: 'poc-connector',
+          addressRange: 'fd20:0:3d::3:0:0/96',
+          region: 'us-central-1',
+          authorized: true,
+          authorizedSince: new Date('2026-12-09T01:33:08Z'),
+        },
+      ])
+    );
+
+    renderOverview();
+
+    const resources = screen.getByTestId('networking-plugin-network-resources');
+    const connect = screen.getByTestId('networking-plugin-connect-clients');
+    expect(resources.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(connect).getByText('poc-connector')).toBeInTheDocument();
+  });
+
+  it('omits Connect clients when the hook resolves to nothing', () => {
+    renderOverview();
+
+    expect(screen.queryByTestId('networking-plugin-connect-clients')).not.toBeInTheDocument();
   });
 });

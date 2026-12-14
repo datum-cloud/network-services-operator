@@ -21,11 +21,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package identifier
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,23 +52,9 @@ func Hex(value, max uint64) (string, error) {
 	return fmt.Sprintf("%0*x", len(strconv.FormatUint(max, 16)), value), nil
 }
 
-// Random returns a random hex identifier in (0, max).
-func Random(max uint64) (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(max-1)))
-	if err != nil {
-		return "", fmt.Errorf("draw random identifier: %w", err)
-	}
-	return Hex(n.Uint64()+1, max)
-}
-
 // HexToBase62 converts a hex identifier to the base62 form the CNI chain reads.
 func HexToBase62(value string) (string, error) {
 	return baseconv.Convert(strings.ToLower(value), baseconv.DigitsHex, baseconv.Digits62)
-}
-
-// Base62ToHex converts a base62 identifier back to lowercase hex.
-func Base62ToHex(value string) (string, error) {
-	return baseconv.Convert(value, baseconv.Digits62, baseconv.DigitsHex)
 }
 
 // VPCBase62 renders a VPC identifier in base62, with the reserved-value guards

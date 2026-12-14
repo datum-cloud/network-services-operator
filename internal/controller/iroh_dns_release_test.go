@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -209,6 +210,38 @@ func TestIrohDNSRelease_AKeyChangeReleasesTheSetOfTheOldKey(t *testing.T) {
 
 			assert.Equal(t, []string{f.setOf(2)}, f.claimed())
 			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+		})
+	}
+}
+
+func (f *irohRelease) deleteConnector() {
+	f.t.Helper()
+	require.NoError(f.t, f.project.Delete(f.ctx, &networkingv1alpha1.Connector{ObjectMeta: metav1.ObjectMeta{Name: f.connector.Name, Namespace: f.connector.Namespace}}))
+}
+
+func (f *irohRelease) gone() bool {
+	f.t.Helper()
+	err := f.project.Get(f.ctx, f.connector, &networkingv1alpha1.Connector{})
+	require.NoError(f.t, client.IgnoreNotFound(err))
+	return apierrors.IsNotFound(err)
+}
+
+func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T) {
+	for name, change := range map[string]func(*irohRelease){
+		"after a key change": func(f *irohRelease) { f.report(f.boundKey(2)) },
+		"with no key":        func(f *irohRelease) { f.report(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			foreign := f.foreignSet()
+			change(f)
+
+			f.deleteConnector()
+			f.reconcile()
+
+			assert.Empty(t, f.claimed())
+			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			assert.True(t, f.gone(), "the finalizer must go once the record sets are released")
 		})
 	}
 }

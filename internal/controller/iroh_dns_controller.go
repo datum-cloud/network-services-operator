@@ -167,7 +167,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	if err := r.applyClaim(ctx, cl, &connector, desired); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.releaseClaims(ctx, &connector, desired.Name)
+	return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, desired.Name)
 }
 
 // applyClaim implements the claim-then-write loop:
@@ -266,7 +266,7 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.releaseClaims(ctx, connector, ""); err != nil {
+	if err := r.releaseClaims(ctx, r.Downstream.GetAPIReader(), connector, ""); err != nil {
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(connector, irohDNSFinalizer)
@@ -308,9 +308,9 @@ func (r *IrohDNSReconciler) releaseIfOwner(ctx context.Context, connector *netwo
 	return nil
 }
 
-func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, connector *networkingv1alpha1.Connector, keep string) error {
+func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, connector *networkingv1alpha1.Connector, keep string) error {
 	var claimed dnsv1alpha1.DNSRecordSetList
-	if err := r.Downstream.GetClient().List(ctx, &claimed,
+	if err := reader.List(ctx, &claimed,
 		client.InNamespace(r.Config.Connector.Iroh.DNSZoneRef.Namespace),
 		client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)},
 	); err != nil {

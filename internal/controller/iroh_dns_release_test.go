@@ -245,3 +245,16 @@ func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T
 		})
 	}
 }
+
+func TestIrohDNSRelease_ADeletionReadsTheSetsFromTheAPIServer(t *testing.T) {
+	f := newIrohRelease(t, connectorbinding.Observe)
+	foreign := f.foreignSet()
+	f.r.Downstream = &planeCluster{scheme: f.scheme, client: staleCacheClient(f.records), reader: f.records}
+
+	f.deleteConnector()
+	f.reconcile()
+
+	assert.Empty(t, f.claimed(), "a stale cache must not stop the release")
+	assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+	assert.True(t, f.gone())
+}

@@ -129,6 +129,8 @@ type GatewayReconciler struct {
 	certificateServiceStates    sync.Map
 	certificateServiceListeners sync.Map
 
+	routeWriteRaces sync.Map
+
 	routing *routingObserver
 }
 
@@ -2467,14 +2469,41 @@ func (r *GatewayReconciler) ensureDownstreamHTTPRoute(
 ) Result {
 	result := r.programDownstreamHTTPRoute(ctx, upstreamClient, upstreamGateway,
 		upstreamGatewayClassControllerName, downstreamGateway, downstreamStrategy, upstreamRoute)
-	if isWriteRace(result.Err) {
-		log.FromContext(ctx).Info("route resource changed while reconciling; requeueing",
-			jsonKeyName, upstreamRoute.Name, "kind", writeRaceKind(result.Err), "object", writeRaceName(result.Err),
-			"reason", result.Err.Error())
-		result.Err = nil
-		result.RequeueAfter = conflictRequeueInterval
+	if !isWriteRace(result.Err) {
+		r.routeWriteRaces.Delete(routeWriteRaceKey(upstreamRoute))
+		return result
 	}
+	races := r.recordRouteWriteRace(routeWriteRaceKey(upstreamRoute))
+	if races >= maxConsecutiveRouteWriteRaces {
+		result.Err = fmt.Errorf("route %s/%s hit %d write races in a row: %w",
+			upstreamRoute.Namespace, upstreamRoute.Name, races, result.Err)
+		return result
+	}
+	log.FromContext(ctx).Info("route resource changed while reconciling; requeueing",
+		jsonKeyName, upstreamRoute.Name, "kind", writeRaceKind(result.Err), "object", writeRaceName(result.Err),
+		"races", races, "reason", result.Err.Error())
+	result.Err = nil
+	result.RequeueAfter = conflictRequeueInterval
 	return result
+}
+
+const maxConsecutiveRouteWriteRaces = 5
+
+func routeWriteRaceKey(route gatewayv1.HTTPRoute) string {
+	return string(route.UID) + "/" + route.Namespace + "/" + route.Name
+}
+
+func (r *GatewayReconciler) recordRouteWriteRace(key string) int {
+	for {
+		previous, loaded := r.routeWriteRaces.LoadOrStore(key, 1)
+		if !loaded {
+			return 1
+		}
+		next := previous.(int) + 1
+		if r.routeWriteRaces.CompareAndSwap(key, previous, next) {
+			return next
+		}
+	}
 }
 
 func writeRaceKind(err error) string {

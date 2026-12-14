@@ -412,6 +412,7 @@ func (r *HTTPProxyReconciler) Reconcile(ctx context.Context, req mcreconcile.Req
 	}
 
 	applyRouteRefNotPermitted(httpRoute, programmedCondition)
+	applyRouteBackendConfigError(httpRoute, programmedCondition)
 	recheckBackendAddresses := r.applyBackendAddressNotPublic(ctx, &httpProxy, programmedCondition)
 	if err := r.applyBackendSettingsNotApplied(ctx, cl.GetClient(), string(req.ClusterName), httpRoute, gateway.Name, programmedCondition); err != nil {
 		return ctrl.Result{}, err

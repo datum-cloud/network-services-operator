@@ -317,6 +317,26 @@ var catalog = []ReasonInfo{
 		Skill: SkillBackendNotReachable,
 	},
 	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendHostnameMissing,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeAllTraffic,
+		Explanation: "An HTTPS origin on this load balancer has no hostname to check its certificate " +
+			"against, so Datum cannot connect to it securely and requests sent to that origin fail.",
+		Remediation: "Set tls.hostname on the backend to the name the origin's certificate is issued for.",
+		Skill:       SkillBackendNotReachable,
+	},
+	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendPortNotFound,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeAllTraffic,
+		Explanation: "An origin on this load balancer names a port its endpoints do not serve, so " +
+			"requests sent to that origin fail.",
+		Remediation: "Point the backend at a port the origin listens on.",
+		Skill:       SkillBackendNotReachable,
+	},
+	{
 		Reason:        networkingv1alpha.HTTPProxyReasonBackendSettingsNotApplied,
 		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
 		Actionability: ActionabilityUser,

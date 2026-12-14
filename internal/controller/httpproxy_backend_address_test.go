@@ -331,3 +331,81 @@ func TestApplyRouteRefNotPermitted(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyRouteBackendConfigError(t *testing.T) {
+	route := func(generation, observed int64, status metav1.ConditionStatus, reason string) *gatewayv1.HTTPRoute {
+		return &gatewayv1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{Generation: generation},
+			Status: gatewayv1.HTTPRouteStatus{RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{{
+				Conditions: []metav1.Condition{{
+					Type:               string(gatewayv1.RouteConditionResolvedRefs),
+					Status:             status,
+					Reason:             reason,
+					Message:            "Port 8443 not found in EndpointSlice ns-upstream/pod-slice",
+					ObservedGeneration: observed,
+				}},
+			}}}},
+		}
+	}
+
+	tests := []struct {
+		name       string
+		route      *gatewayv1.HTTPRoute
+		condition  metav1.Condition
+		wantReason string
+	}{
+		{
+			name:       "a missing backend hostname fails the proxy",
+			route:      route(2, 2, metav1.ConditionFalse, routeReasonBackendHostnameMissing),
+			condition:  programmedTrue(),
+			wantReason: networkingv1alpha.HTTPProxyReasonBackendHostnameMissing,
+		},
+		{
+			name:       "a backend port its endpoints do not serve fails the proxy",
+			route:      route(2, 2, metav1.ConditionFalse, routeReasonPortNotFound),
+			condition:  programmedTrue(),
+			wantReason: networkingv1alpha.HTTPProxyReasonBackendPortNotFound,
+		},
+		{
+			name:       "stale route status is ignored",
+			route:      route(3, 2, metav1.ConditionFalse, routeReasonPortNotFound),
+			condition:  programmedTrue(),
+			wantReason: networkingv1alpha.HTTPProxyReasonProgrammed,
+		},
+		{
+			name:       "other unresolved references leave the condition alone",
+			route:      route(2, 2, metav1.ConditionFalse, string(gatewayv1.RouteReasonBackendNotFound)),
+			condition:  programmedTrue(),
+			wantReason: networkingv1alpha.HTTPProxyReasonProgrammed,
+		},
+		{
+			name:       "resolved references leave the condition alone",
+			route:      route(2, 2, metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs)),
+			condition:  programmedTrue(),
+			wantReason: networkingv1alpha.HTTPProxyReasonProgrammed,
+		},
+		{
+			name:  "an earlier failure is not replaced",
+			route: route(2, 2, metav1.ConditionFalse, routeReasonBackendHostnameMissing),
+			condition: metav1.Condition{
+				Status: metav1.ConditionFalse,
+				Reason: networkingv1alpha.HTTPProxyReasonPending,
+			},
+			wantReason: networkingv1alpha.HTTPProxyReasonPending,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			condition := tt.condition
+			applyRouteBackendConfigError(tt.route, &condition)
+			assert.Equal(t, tt.wantReason, condition.Reason)
+			if tt.wantReason == networkingv1alpha.HTTPProxyReasonBackendHostnameMissing ||
+				tt.wantReason == networkingv1alpha.HTTPProxyReasonBackendPortNotFound {
+				assert.Equal(t, metav1.ConditionFalse, condition.Status)
+				assert.NotContains(t, condition.Message, "ns-upstream")
+				assert.NotContains(t, condition.Message, "EndpointSlice")
+			}
+		})
+	}
+}

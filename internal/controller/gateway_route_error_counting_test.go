@@ -348,3 +348,34 @@ func TestParentStatusMatchingNeedsTheSameControllerAndFullParentRef(t *testing.T
 		assert.NotNil(t, apimeta.FindStatusCondition(route.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionResolvedRefs)))
 	})
 }
+
+func TestALastingWriteRaceSurfacesAsAnError(t *testing.T) {
+	rig := newMissingBackendRig(t, routeToEndpointSlice("route", "present"))
+	require.NoError(t, rig.upstream.Create(rig.ctx, backendSlice("present")))
+	racing := true
+	rig.interceptDownstream(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*discoveryv1.EndpointSlice); ok && racing {
+				return apierrors.NewAlreadyExists(endpointSlices, obj.GetName())
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+
+	for range maxConsecutiveRouteWriteRaces - 1 {
+		result := rig.reconcileRoutesResult()
+		require.NoError(t, result.Err)
+		require.Equal(t, conflictRequeueInterval, result.RequeueAfter)
+	}
+
+	result := rig.reconcileRoutesResult()
+	require.Error(t, result.Err, "a race that never clears surfaces instead of polling forever")
+	assert.True(t, apierrors.IsAlreadyExists(result.Err))
+	assert.Contains(t, result.Err.Error(), "write races in a row")
+
+	racing = false
+	require.NoError(t, rig.reconcileRoutesResult().Err)
+	remaining := 0
+	rig.reconciler.routeWriteRaces.Range(func(any, any) bool { remaining++; return true })
+	assert.Zero(t, remaining, "a clean pass resets the count")
+}

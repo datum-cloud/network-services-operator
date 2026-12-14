@@ -145,10 +145,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 
 	verdict := connectorbinding.VerifyStatus(string(connector.UID), &connector.Status)
 	if r.Config.Connector.KeyBinding.Enforcing() && verdict != connectorbinding.Verified {
-		if err := r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, ""); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
+		return ctrl.Result{}, r.unpublish(ctx, cl, &connector, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
 	}
 
 	desired, ok, err := r.buildDesiredRecordSet(string(req.ClusterName), &connector)
@@ -156,11 +153,8 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	if !ok {
-		if err := r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, ""); err != nil {
-			return ctrl.Result{}, err
-		}
 		reason, message := irohUnpublishedReason(&connector)
-		return ctrl.Result{}, r.setPublishedCondition(ctx, cl, &connector, metav1.ConditionFalse, reason, message)
+		return ctrl.Result{}, r.unpublish(ctx, cl, &connector, reason, message)
 	}
 
 	desired.Labels[irohDNSKeyBindingLabel] = string(verdict)
@@ -168,6 +162,13 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, desired.Name)
+}
+
+func (r *IrohDNSReconciler) unpublish(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector, reason, message string) error {
+	if err := r.releaseClaims(ctx, r.Downstream.GetClient(), connector, ""); err != nil {
+		return err
+	}
+	return r.setPublishedCondition(ctx, cl, connector, metav1.ConditionFalse, reason, message)
 }
 
 // applyClaim implements the claim-then-write loop:

@@ -35,8 +35,9 @@ latest-milestone: "v0.x"
 
 A customer who already runs a tailnet on Tailscale's service links it to a Datum network
 with one object, a `TailnetConnection`. Tailnet devices reach the network's workloads by
-their network IPv6 addresses, and workloads reach tailnet devices by their tailnet IPv6
-addresses. The customer's tailnet ACL and the connection's access rules both apply.
+their network IPv6 addresses, and workloads in the connection's location reach tailnet
+devices by their tailnet IPv6 addresses. Workloads in the network's other locations
+cannot. The customer's tailnet ACL and the connection's access rules both apply.
 
 NSO turns the connection into a Galactic `ExternalTailnet` in the cell serving the
 connection's location, along with the `TrafficPolicy` objects that carry its access rules.
@@ -99,15 +100,15 @@ metadata:
 spec:
   networkRef:
     name: default                # immutable
-  location:
-    name: location-a             # immutable
+  locations:                     # exactly 1 in this version; immutable
+    - name: location-a
+      advertise:
+        from: Location           # default; or Prefixes, with `prefixes`
   tailscale:
     authKeySecretRef:
       name: corp-tailnet-key
       key: authkey
     tags: [tag:datum]            # 1 to 16; the key must carry them
-  advertise:
-    from: Location               # default; or Prefixes, with `prefixes`
   access:
     fromTailnet:                 # connections tailnet devices open to workloads
       mode: Allow                # Allow or Deny; default Allow
@@ -138,11 +139,13 @@ The user guide documents these. NSO cannot check them.
 status:
   observedGeneration: 3
   tailnetPrefix: fd7a:115c:a1e0::/48
-  advertisedPrefixes: ["2001:db8:7:1::/65"]   # what to put in autoApprovers
-  routers:                                     # nodes in the customer's own tailnet
-    - hostname: datum-default-location-a-0
-      primary: true
-    - hostname: datum-default-location-a-1
+  locations:
+    - name: location-a
+      advertisedPrefixes: ["2001:db8:7:1::/65"]   # what to put in autoApprovers
+      routers:                                     # nodes in the customer's own tailnet
+        - hostname: datum-default-location-a-0
+          primary: true
+        - hostname: datum-default-location-a-1
   conditions: [...]
 ```
 
@@ -153,7 +156,8 @@ status:
 |                  | `False` `AuthKeyNotFound`         | Create the Secret and key                           |
 |                  | `False` `NetworkAlreadyConnected` | Only one connection per network is allowed          |
 |                  | `False` `AddressOverlap`          | The network's range is inside the tailnet's `/48`   |
-|                  | `False` `PrefixOutsideLocation`   | An explicit prefix is outside the network there     || `Registered`     | `False` `CredentialsRejected`     | Replace a key that expired, was revoked or lacks the tags |
+|                  | `False` `PrefixOutsideLocation`   | An explicit prefix is outside the network there     |
+| `Registered`     | `False` `CredentialsRejected`     | Replace a key that expired, was revoked or lacks the tags |
 | `RoutesApproved` | `False` `NotApproved`             | Approve the routes, or add `autoApprovers`          |
 | `Ready`          | `True` `Ready`                    | None                                                |
 |                  | `False` `NotReady` or `NoPrimary` | Usually transient; the message says which           |
@@ -166,7 +170,14 @@ messages rewritten for customers. Reasons only an operator can act on (`ServiceN
 `NoClientPool`, `NoTranslatedPrefix`, `VPCNotFound`) read as `Ready=False`
 `PlatformError` with a generic message.
 
-`status.routers` lists the routers by the hostnames the customer sees in their admin
+Only workloads in the connection's location reach the tailnet. The tailnet's route reaches
+every location of the network ([One location, one connection](#one-location-one-connection)),
+so a workload in another location sends tailnet traffic that Datum drops. When the
+network is present in other locations, the `Ready` message names them and says their
+workloads cannot reach the tailnet. The user guide says the same, so a customer whose
+network spans locations does not have to debug silent drops.
+
+`status.locations[].routers` lists the routers by the hostnames the customer sees in their admin
 console, which they need when approving routes. These are nodes of the customer's own
 tailnet, not Datum's data-plane nodes, so publishing them does not conflict with the
 convention that NSO statuses hide Datum's nodes.
@@ -245,7 +256,7 @@ so the tailnet approves it once and a new workload never waits on route approval
 That reasoning holds only while interface allocation stays first fit. NSO should request
 `FirstFit` explicitly on interface address claims rather than rely on IPAM's default.
 
-The chosen set is published as `status.advertisedPrefixes`.
+The chosen set is published as `status.locations[].advertisedPrefixes`.
 
 ### Access rules
 
@@ -289,7 +300,8 @@ Datum's side.
 
 ### Validation
 
-- `networkRef` and `location` are immutable.
+- `networkRef` and `locations` are immutable. `locations` holds exactly one entry
+  (`minItems: 1`, `maxItems: 1`).
 - `tags` match `tag:<name>`, 1 to 16 of them. `prefixes` are masked, canonical IPv6 CIDRs
   that do not overlap `fd7a:115c:a1e0::/48`. These repeat Galactic's own rules, so a bad
   spec fails at admission rather than in a cell.
@@ -299,8 +311,9 @@ Datum's side.
 - The network's IPv6 range must not overlap `fd7a:115c:a1e0::/48`. Networks from the
   tenant pool (`fd20::/20`) never do; a custom `ipam.ipv6Range` might.
 - The requester must be allowed to `get` the referenced Secret, checked with a
-  SubjectAccessReview, so permission to create connections alone cannot borrow another
-  team's tailnet key.
+  SubjectAccessReview on create and on every update that changes `authKeySecretRef`.
+  Permission to create or update connections alone therefore cannot borrow, or repoint a
+  connection at, another team's tailnet key.
 
 ### One location, one connection
 
@@ -324,8 +337,12 @@ Multi-location needs a Galactic change, either of these:
 - letting every location's routers advertise the prefixes of every location of the
   network, which `PrefixOutsideVPC` refuses today.
 
-`location` is a single field. Multi-location would add `locations` and write one cell
-intent per location.
+The API already has the per-location shape, so lifting the limit is not a breaking change.
+`spec.locations` is a list whose entries carry their own `advertise`, since explicit
+prefixes must sit inside one location's allocation. `status.locations` holds each
+location's advertised prefixes and routers. This version caps the list at one entry.
+Multi-location raises `maxItems`, makes the list mutable, and writes one cell intent per
+location.
 
 ### Interaction with internet egress
 
@@ -442,7 +459,7 @@ affects.
    workload-to-tailnet policy, and a `toTailnet: Deny` beside it would deny nothing.
    Admission refuses that combination; a one-way `Deny` needs port rules on the other side.
    See [Access rules](#access-rules).
-5. **Should `status.routers` publish router hostnames?** Yes. They are nodes of the
+5. **Should `status.locations[].routers` publish router hostnames?** Yes. They are nodes of the
    customer's own tailnet. See [What the customer reads back](#what-the-customer-reads-back).
 
 ## References

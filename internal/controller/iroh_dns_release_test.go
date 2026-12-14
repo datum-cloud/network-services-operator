@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"testing"
 
@@ -20,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -290,4 +292,27 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
 		})
 	}
+}
+
+func (f *irohRelease) intercept(funcs interceptor.Funcs) {
+	f.r.Downstream = &planeCluster{scheme: f.scheme, client: interceptor.NewClient(f.records, funcs)}
+}
+
+func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
+	f := newIrohRelease(t, connectorbinding.Observe)
+	f.report(f.boundKey(2))
+	refused := errors.New("create refused")
+	f.intercept(interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return refused },
+	})
+
+	_, err := f.r.Reconcile(f.ctx, f.request())
+
+	require.ErrorIs(t, err, refused)
+	assert.Equal(t, []string{f.setOf(1)}, f.claimed(), "the old set stays while the new one cannot be written")
+
+	f.intercept(interceptor.Funcs{})
+	f.reconcile()
+
+	assert.Equal(t, []string{f.setOf(2)}, f.claimed(), "the old set goes once the new one is written")
 }

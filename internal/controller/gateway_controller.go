@@ -2029,13 +2029,9 @@ func (r *GatewayReconciler) finalizeGateway(
 		ObjectMeta: downstreamGatewayObjectMeta,
 	}
 
-	downstreamGatewayExists := true
-	if err := r.DownstreamCluster.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(downstreamGateway), downstreamGateway); err != nil {
-		if !apierrors.IsNotFound(err) {
-			result.Err = err
-			return result
-		}
-		downstreamGatewayExists = false
+	if err := r.DownstreamCluster.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(downstreamGateway), &gatewayv1.Gateway{}); err != nil && !apierrors.IsNotFound(err) {
+		result.Err = err
+		return result
 	}
 
 	// Detach HTTPRoutes from the upstream gateway
@@ -2045,13 +2041,11 @@ func (r *GatewayReconciler) finalizeGateway(
 		return detachResult
 	}
 
-	if downstreamGatewayExists {
-		// Detach HTTPRoutes from the downstream gateway
-		logger.Info("detaching httproutes from downstream gateway")
-		detachResult = r.detachHTTPRoutes(ctx, r.DownstreamCluster.GetAPIReader(), downstreamClient, downstreamGateway, true)
-		if detachResult.ShouldReturn() {
-			return detachResult
-		}
+	// Detach HTTPRoutes from the downstream gateway
+	logger.Info("detaching httproutes from downstream gateway")
+	detachResult = r.detachHTTPRoutes(ctx, r.DownstreamCluster.GetAPIReader(), downstreamClient, downstreamGateway, true)
+	if detachResult.ShouldReturn() {
+		return detachResult
 	}
 
 	logger.Info("deleting anchor for upstream gateway")

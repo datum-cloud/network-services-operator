@@ -135,13 +135,26 @@ func TestFinalizeGatewayDeletesAnchorWhenDownstreamGatewayIsGone(t *testing.T) {
 		DeletionTimestamp: &now,
 		Finalizers:        []string{gatewayControllerFinalizer},
 	}}
+	downstreamNamespace := "ns-" + string(upstreamNS.UID)
 	anchor := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "ns-" + string(upstreamNS.UID),
+		Namespace: downstreamNamespace,
 		Name:      "anchor-" + string(upstreamGateway.UID),
 	}}
+	soleParentRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: downstreamNamespace, Name: "sole-parent"},
+		Spec: gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}},
+		}},
+	}
+	multiParentRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: downstreamNamespace, Name: "multi-parent"},
+		Spec: gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}, {Name: "other-gw"}},
+		}},
+	}
 
 	upstreamClient := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(upstreamNS, upstreamGateway).Build()
-	downstreamStore := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(anchor).Build()
+	downstreamStore := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(anchor, soleParentRoute, multiParentRoute).Build()
 
 	reconciler := &GatewayReconciler{
 		mgr:               &fakeMockManager{cl: upstreamClient},
@@ -159,4 +172,61 @@ func TestFinalizeGatewayDeletesAnchorWhenDownstreamGatewayIsGone(t *testing.T) {
 
 	err := downstreamStore.Get(ctx, client.ObjectKeyFromObject(anchor), &corev1.ConfigMap{})
 	assert.True(t, apierrors.IsNotFound(err), "anchor must be deleted when the downstream gateway is already gone; got %v", err)
+
+	err = downstreamStore.Get(ctx, client.ObjectKeyFromObject(soleParentRoute), &gatewayv1.HTTPRoute{})
+	assert.True(t, apierrors.IsNotFound(err), "route attached only to the missing gateway must be deleted; got %v", err)
+
+	var remaining gatewayv1.HTTPRoute
+	require.NoError(t, downstreamStore.Get(ctx, client.ObjectKeyFromObject(multiParentRoute), &remaining))
+	assert.Equal(t, []gatewayv1.ParentReference{{Name: "other-gw"}}, remaining.Spec.ParentRefs)
+}
+
+func TestFinalizeGatewayPropagatesDownstreamGatewayReadError(t *testing.T) {
+	const upstreamClusterName = "test-cluster"
+	ctx := log.IntoContext(context.Background(), zap.New())
+
+	testScheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(testScheme))
+	require.NoError(t, gatewayv1.Install(testScheme))
+
+	upstreamNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: types.UID("upstream-ns-uid")}}
+	now := metav1.Now()
+	upstreamGateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{
+		Namespace:         "default",
+		Name:              "gw",
+		UID:               types.UID("gateway-uid"),
+		DeletionTimestamp: &now,
+		Finalizers:        []string{gatewayControllerFinalizer},
+	}}
+	route := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-" + string(upstreamNS.UID), Name: "route"},
+		Spec: gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}},
+		}},
+	}
+
+	upstreamClient := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(upstreamNS, upstreamGateway).Build()
+	downstreamStore := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(route).Build()
+	readErr := apierrors.NewServiceUnavailable("downstream unavailable")
+	failingReader := interceptor.NewClient(downstreamStore, interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			return readErr
+		},
+	})
+
+	reconciler := &GatewayReconciler{
+		mgr:               &fakeMockManager{cl: upstreamClient},
+		DownstreamCluster: &fakeCluster{cl: downstreamStore, reader: failingReader},
+	}
+
+	result := reconciler.finalizeGateway(
+		ctx,
+		upstreamClusterName,
+		upstreamClient,
+		upstreamGateway,
+		downstreamclient.NewMappedNamespaceResourceStrategy(upstreamClusterName, upstreamClient, downstreamStore),
+	)
+	require.ErrorIs(t, result.Err, readErr)
+
+	require.NoError(t, downstreamStore.Get(ctx, client.ObjectKeyFromObject(route), &gatewayv1.HTTPRoute{}))
 }

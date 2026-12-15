@@ -68,7 +68,7 @@ func TestDownstreamClientTrafficPolicy(t *testing.T) {
 		assert.True(t, policy.Spec.HTTP2.InitialStreamWindowSize.Equal(resource.MustParse("1Mi")))
 		assert.True(t, policy.Spec.HTTP2.InitialConnectionWindowSize.Equal(resource.MustParse("16Mi")))
 		assert.Nil(t, policy.Spec.HTTP3, "http3 is not configured, so it is not written")
-		assert.Nil(t, policy.Spec.TLS, "no ALPN is configured, so TLS is left to Envoy Gateway")
+		assert.Nil(t, policy.Spec.TLS, "no ALPN or curves are configured, so TLS is left to Envoy Gateway")
 
 		require.NoError(t, ensureDownstreamClientTrafficPolicy(ctx, cl, withHTTP3, gw))
 		assert.NotNil(t, getClientTrafficPolicy(t, ctx, cl, gw).Spec.HTTP3, "staging's http3 is carried")
@@ -84,6 +84,29 @@ func TestDownstreamClientTrafficPolicy(t *testing.T) {
 		assert.Equal(t, envoygatewayv1alpha1.ClientTLSSettings{
 			TLSSettings: envoygatewayv1alpha1.TLSSettings{ALPNProtocols: alpn.ALPNProtocols},
 		}, *tls, "no other TLS setting reaches every tenant's listener")
+	})
+
+	t.Run("CarriesTheECDHCurvesInOrder", func(t *testing.T) {
+		gw := createDownstreamGateway(t, ctx, cl, "ecdh", httpsListener("https"))
+		curves := config.DownstreamClientTrafficConfig{
+			ALPNProtocols: []envoygatewayv1alpha1.ALPNProtocol{"h2", "http/1.1"},
+			ECDHCurves:    []string{"X25519MLKEM768", "X25519", "P-256"},
+		}
+		require.NoError(t, ensureDownstreamClientTrafficPolicy(ctx, cl, curves, gw))
+		tls := getClientTrafficPolicy(t, ctx, cl, gw).Spec.TLS
+		require.NotNil(t, tls)
+		assert.Equal(t, envoygatewayv1alpha1.ClientTLSSettings{
+			TLSSettings: envoygatewayv1alpha1.TLSSettings{
+				ALPNProtocols: curves.ALPNProtocols,
+				ECDHCurves:    curves.ECDHCurves,
+			},
+		}, *tls, "the hybrid group stays first, so Envoy prefers it")
+
+		onlyCurves := config.DownstreamClientTrafficConfig{ECDHCurves: curves.ECDHCurves}
+		require.NoError(t, ensureDownstreamClientTrafficPolicy(ctx, cl, onlyCurves, gw))
+		tls = getClientTrafficPolicy(t, ctx, cl, gw).Spec.TLS
+		require.NotNil(t, tls, "curves alone write a policy")
+		assert.Nil(t, tls.ALPNProtocols, "no ALPN list is written, which would turn ALPN off")
 	})
 
 	t.Run("BelongsToTheGatewayAndCarriesItsUpstreamLabels", func(t *testing.T) {
@@ -109,6 +132,7 @@ func TestDownstreamClientTrafficPolicy(t *testing.T) {
 		gw := createDownstreamGateway(t, ctx, cl, "f", httpsListener("https"))
 		everything := withHTTP3
 		everything.ALPNProtocols = []envoygatewayv1alpha1.ALPNProtocol{"h2", "http/1.1"}
+		everything.ECDHCurves = []string{"X25519MLKEM768", "X25519", "P-256"}
 		require.NoError(t, ensureDownstreamClientTrafficPolicy(ctx, cl, everything, gw))
 		before := getClientTrafficPolicy(t, ctx, cl, gw).ResourceVersion
 		require.NoError(t, ensureDownstreamClientTrafficPolicy(ctx, cl, everything, gw))

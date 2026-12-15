@@ -98,7 +98,9 @@ DomainSpec defines the desired state of Domain
         <td><b>desiredRegistrationRefreshAttempt</b></td>
         <td>string</td>
         <td>
-          DesiredRegistrationRefreshAttempt is the desired time of the next registration refresh attempt.<br/>
+          DesiredRegistrationRefreshAttempt is the desired time of the next registration refresh attempt.
+A requested refresh runs no sooner than 5 minutes after the previous refresh attempt; an
+earlier request is held until then.<br/>
           <br/>
             <i>Validations</i>:<li>oldSelf == null || self == null || self == oldSelf || self >= oldSelf + duration('5m'): must be at least 5m after the previous desiredRegistrationRefreshAttempt when changed</li>
             <i>Format</i>: date-time<br/>

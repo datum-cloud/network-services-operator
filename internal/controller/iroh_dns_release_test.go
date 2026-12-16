@@ -220,28 +220,33 @@ func (f *irohRelease) claimed() []string {
 	return names
 }
 
-func (f *irohRelease) foreignSet() client.ObjectKey {
+func (f *irohRelease) createSet(name string, labels map[string]string) client.ObjectKey {
 	f.t.Helper()
 	drs := &dnsv1alpha1.DNSRecordSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "iroh-of-another-connector",
-			Namespace: f.zone,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
-				irohDNSClaimedByUIDLabel:       holderUID,
-				irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(releaseProject),
-				irohDNSConnectorNamespaceLabel: f.connector.Namespace,
-				irohDNSConnectorNameLabel:      "another",
-			},
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: f.zone, Labels: labels},
 		Spec: dnsv1alpha1.DNSRecordSetSpec{
 			DNSZoneRef: corev1.LocalObjectReference{Name: f.r.Config.Connector.Iroh.DNSZoneRef.Name},
 			RecordType: dnsv1alpha1.RRTypeTXT,
-			Records:    []dnsv1alpha1.RecordEntry{{Name: "_iroh.another", TXT: &dnsv1alpha1.TXTRecordSpec{Content: "relay=" + testRelayURL}}},
+			Records:    []dnsv1alpha1.RecordEntry{{Name: "_iroh." + name, TXT: &dnsv1alpha1.TXTRecordSpec{Content: "relay=" + testRelayURL}}},
 		},
 	}
 	require.NoError(f.t, f.records.Create(f.ctx, drs))
 	return client.ObjectKeyFromObject(drs)
+}
+
+func (f *irohRelease) claimLabels(uid, connectorName string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
+		irohDNSClaimedByUIDLabel:       uid,
+		irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(releaseProject),
+		irohDNSConnectorNamespaceLabel: f.connector.Namespace,
+		irohDNSConnectorNameLabel:      connectorName,
+	}
+}
+
+func (f *irohRelease) foreignSet() client.ObjectKey {
+	f.t.Helper()
+	return f.createSet("iroh-of-another-connector", f.claimLabels(holderUID, "another"))
 }
 
 func (f *irohRelease) exists(key client.ObjectKey) bool {
@@ -423,6 +428,23 @@ func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
 
 			assert.Equal(t, tc.want(f), f.claimed())
 			assert.Equal(t, tc.deleted, f.gone())
+		})
+	}
+}
+
+func TestIrohDNSRelease_AnUnlabelledSetStays(t *testing.T) {
+	for name, change := range map[string]func(*irohRelease){
+		"at a key change": func(f *irohRelease) { f.report(f.boundKey(2)) },
+		"at a deletion":   func(f *irohRelease) { f.deleteConnector() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			unlabelled := f.createSet("unlabelled", nil)
+			change(f)
+
+			f.reconcile()
+
+			assert.True(t, f.exists(unlabelled), "a record set with no claim label must stay")
 		})
 	}
 }

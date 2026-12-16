@@ -448,3 +448,24 @@ func TestIrohDNSRelease_AnUnlabelledSetStays(t *testing.T) {
 		})
 	}
 }
+
+func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
+	for name, tc := range map[string]releaseCase{
+		"while it publishes": {false, func(f *irohRelease) []string { return []string{f.setOf(1)} }},
+		"at its deletion":    {true, func(*irohRelease) []string { return []string{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			f.createSet(f.setOf(3), f.claimLabels(f.uid, f.connector.Name))
+			f.createSet(f.setOf(4), f.claimLabels(f.uid, f.connector.Name))
+			if tc.deleted {
+				f.deleteConnector()
+			}
+
+			f.reconcile()
+
+			assert.Equal(t, tc.want(f), f.claimed())
+			assert.Equal(t, tc.deleted, f.gone())
+		})
+	}
+}

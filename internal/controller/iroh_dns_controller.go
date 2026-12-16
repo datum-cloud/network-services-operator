@@ -500,27 +500,10 @@ func (r *IrohDNSReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if err := addIrohDNSIndexers(context.Background(), r.Downstream); err != nil {
 		return err
 	}
-	ownership := downstreamclient.NewEventOwnership(mgr, r.Config.DownstreamResourceManagement.EventOwnership)
-
-	downstreamSource := mcsource.Kind(
-		&dnsv1alpha1.DNSRecordSet{},
-		func(_ multicluster.ClusterName, _ cluster.Cluster) handler.TypedEventHandler[*dnsv1alpha1.DNSRecordSet, mcreconcile.Request] {
-			return handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, drs *dnsv1alpha1.DNSRecordSet) []mcreconcile.Request {
-				name := drs.Labels[irohDNSConnectorNameLabel]
-				ns := drs.Labels[irohDNSConnectorNamespaceLabel]
-				if name == "" || ns == "" {
-					return nil
-				}
-				clusterName := multicluster.ClusterName(decodeIrohClusterLabel(drs.Labels[irohDNSConnectorClusterLabel]))
-				return []mcreconcile.Request{{
-					ClusterName: clusterName,
-					Request:     ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}},
-				}}
-			})
-		},
-		downstreamclient.OwnedByReplicaWithLabel[*dnsv1alpha1.DNSRecordSet](ownership, nil, "iroh-dns", irohDNSConnectorClusterLabel, decodeIrohClusterLabel),
-	)
-	downstreamClusterSource, _, _ := downstreamSource.ForCluster("", r.Downstream)
+	downstreamClusterSource, err := r.downstreamRecordSetSource(mgr)
+	if err != nil {
+		return err
+	}
 
 	if r.displaced == nil {
 		r.displaced = make(chan event.TypedGenericEvent[mcreconcile.Request], irohDisplacedQueueSize)
@@ -571,4 +554,32 @@ func (r *IrohDNSReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		WatchesRawSource(displacedSource).
 		Named("iroh-dns").
 		Complete(r)
+}
+
+func (r *IrohDNSReconciler) downstreamRecordSetSource(mgr mcmanager.Manager) (source.TypedSource[mcreconcile.Request], error) {
+	ownership := downstreamclient.NewEventOwnership(mgr, r.Config.DownstreamResourceManagement.EventOwnership)
+
+	downstreamSource := mcsource.Kind(
+		&dnsv1alpha1.DNSRecordSet{},
+		func(_ multicluster.ClusterName, _ cluster.Cluster) handler.TypedEventHandler[*dnsv1alpha1.DNSRecordSet, mcreconcile.Request] {
+			return handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, drs *dnsv1alpha1.DNSRecordSet) []mcreconcile.Request {
+				name := drs.Labels[irohDNSConnectorNameLabel]
+				ns := drs.Labels[irohDNSConnectorNamespaceLabel]
+				if name == "" || ns == "" {
+					return nil
+				}
+				clusterName := multicluster.ClusterName(decodeIrohClusterLabel(drs.Labels[irohDNSConnectorClusterLabel]))
+				return []mcreconcile.Request{{
+					ClusterName: clusterName,
+					Request:     ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}},
+				}}
+			})
+		},
+		downstreamclient.OwnedByReplicaWithLabel[*dnsv1alpha1.DNSRecordSet](ownership, nil, "iroh-dns", irohDNSConnectorClusterLabel, decodeIrohClusterLabel),
+	)
+	downstreamClusterSource, _, err := downstreamSource.ForCluster("", r.Downstream)
+	if err != nil {
+		return nil, fmt.Errorf("failed to watch iroh DNS record sets: %w", err)
+	}
+	return downstreamClusterSource, nil
 }

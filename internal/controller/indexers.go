@@ -150,3 +150,21 @@ func httpRouteEndpointSliceBackendIndexFunc(o client.Object) []string {
 func endpointSliceBackendIndexKey(namespace, name string) string {
 	return namespace + "/" + name
 }
+
+const irohDNSClaimedByUIDIndex = "dnsRecordSet.irohDNSClaimedByUID"
+
+func addIrohDNSIndexers(ctx context.Context, cl cluster.Cluster) error {
+	if err := cl.GetFieldIndexer().IndexField(ctx, &dnsv1alpha1.DNSRecordSet{}, irohDNSClaimedByUIDIndex, irohDNSClaimedByUIDIndexFunc); err != nil {
+		return fmt.Errorf("failed to add iroh DNS record set indexer %q: %w", irohDNSClaimedByUIDIndex, err)
+	}
+
+	return nil
+}
+
+func irohDNSClaimedByUIDIndexFunc(o client.Object) []string {
+	uid := o.GetLabels()[irohDNSClaimedByUIDLabel]
+	if uid == "" {
+		return nil
+	}
+	return []string{uid}
+}

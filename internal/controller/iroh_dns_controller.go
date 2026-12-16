@@ -132,7 +132,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	}
 	if !matches {
 		// Class doesn't route here. If we previously held a claim, release it.
-		return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, "")
+		return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, "")
 	}
 
 	if !controllerutil.ContainsFinalizer(&connector, irohDNSFinalizer) {
@@ -161,11 +161,11 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	if err := r.applyClaim(ctx, cl, &connector, desired); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), &connector, desired.Name)
+	return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, desired.Name)
 }
 
 func (r *IrohDNSReconciler) unpublish(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector, reason, message string) error {
-	if err := r.releaseClaims(ctx, r.Downstream.GetClient(), connector, ""); err != nil {
+	if err := r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, ""); err != nil {
 		return err
 	}
 	return r.setPublishedCondition(ctx, cl, connector, metav1.ConditionFalse, reason, message)
@@ -267,7 +267,7 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.releaseClaims(ctx, r.Downstream.GetAPIReader(), connector, ""); err != nil {
+	if err := r.releaseClaims(ctx, r.Downstream.GetAPIReader(), client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)}, ""); err != nil {
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(connector, irohDNSFinalizer)
@@ -277,12 +277,9 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	return ctrl.Result{}, nil
 }
 
-func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, connector *networkingv1alpha1.Connector, keep string) error {
+func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, claimedBy client.ListOption, keep string) error {
 	var claimed dnsv1alpha1.DNSRecordSetList
-	if err := reader.List(ctx, &claimed,
-		client.InNamespace(r.Config.Connector.Iroh.DNSZoneRef.Namespace),
-		client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)},
-	); err != nil {
+	if err := reader.List(ctx, &claimed, client.InNamespace(r.Config.Connector.Iroh.DNSZoneRef.Namespace), claimedBy); err != nil {
 		return fmt.Errorf("list DNSRecordSets claimed by the Connector: %w", err)
 	}
 	for i := range claimed.Items {
@@ -500,6 +497,9 @@ func (r *IrohDNSReconciler) setPublishedCondition(ctx context.Context, cl cluste
 //     project clusters. That's the Lease watch's job.
 func (r *IrohDNSReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.mgr = mgr
+	if err := addIrohDNSIndexers(context.Background(), r.Downstream); err != nil {
+		return err
+	}
 	ownership := downstreamclient.NewEventOwnership(mgr, r.Config.DownstreamResourceManagement.EventOwnership)
 
 	downstreamSource := mcsource.Kind(

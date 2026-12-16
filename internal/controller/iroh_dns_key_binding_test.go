@@ -83,7 +83,7 @@ func newIrohBindingFixture(t *testing.T, mode connectorbinding.Mode, signedUID s
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	downstreamBuilder := fake.NewClientBuilder().WithScheme(s)
+	downstreamBuilder := fake.NewClientBuilder().WithScheme(s).WithIndex(&dnsv1alpha1.DNSRecordSet{}, irohDNSClaimedByUIDIndex, irohDNSClaimedByUIDIndexFunc)
 	if holder != nil {
 		labels := map[string]string{
 			"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,

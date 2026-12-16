@@ -350,7 +350,7 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 }
 
 func (f *irohRelease) intercept(funcs interceptor.Funcs) {
-	f.r.Downstream = &fakeCluster{Cluster: f.downstream, cl: interceptor.NewClient(f.cached, funcs), reader: f.records}
+	f.r.Downstream = &fakeCluster{Cluster: f.downstream, cl: interceptor.NewClient(f.cached, funcs), reader: interceptor.NewClient(f.records, funcs)}
 }
 
 func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
@@ -466,6 +466,38 @@ func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
 
 			assert.Equal(t, tc.want(f), f.claimed())
 			assert.Equal(t, tc.deleted, f.gone())
+		})
+	}
+}
+
+func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
+	for name, tc := range map[string]releaseCase{
+		"at a key change":                  {false, func(f *irohRelease) []string { return []string{f.setOf(1), f.setOf(2)} }},
+		"at a deletion after a key change": {true, func(f *irohRelease) []string { return []string{f.setOf(1)} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			foreign := f.foreignSet()
+			f.report(f.boundKey(2))
+			if tc.deleted {
+				f.deleteConnector()
+			}
+			refused := errors.New("list refused")
+			f.intercept(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*dnsv1alpha1.DNSRecordSetList); ok {
+						return refused
+					}
+					return c.List(ctx, list, opts...)
+				},
+			})
+
+			err := f.tryReconcile()
+
+			require.ErrorIs(t, err, refused)
+			assert.ElementsMatch(t, tc.want(f), f.claimed())
+			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			assert.False(t, f.gone(), "the finalizer must stay while the record sets cannot be listed")
 		})
 	}
 }

@@ -50,6 +50,7 @@ type irohRelease struct {
 
 	r         *IrohDNSReconciler
 	class     string
+	zone      string
 	connector client.ObjectKey
 	uid       string
 }
@@ -72,7 +73,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 
 	suffix := scenarioSuffix(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &irohRelease{t: t, ctx: ctx, scheme: s, project: project, records: records, downstream: downstream, cached: cached, class: "iroh-" + suffix}
+	f := &irohRelease{t: t, ctx: ctx, scheme: s, project: project, records: records, downstream: downstream, cached: cached, class: "iroh-" + suffix, zone: "dns-" + suffix}
 
 	provider := &staticProvider{clusters: map[string]cluster.Cluster{
 		releaseProject: &planeCluster{scheme: s, client: project},
@@ -85,7 +86,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	require.NoError(t, err)
 	f.r = newReconciler()
 	f.r.Config.Connector.KeyBinding = mode
-	f.r.Config.Connector.Iroh.DNSZoneRef.Namespace = "dns-" + suffix
+	f.r.Config.Connector.Iroh.DNSZoneRef.Namespace = f.zone
 	f.r.Downstream = downstream
 	require.NoError(t, f.r.SetupWithManager(mgr))
 
@@ -99,7 +100,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	defer synced()
 	require.True(t, downstream.GetCache().WaitForCacheSync(syncCtx), "the downstream cache syncs")
 
-	require.NoError(t, records.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace}}))
+	require.NoError(t, records.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.zone}}))
 	require.NoError(t, project.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "proj-" + suffix}}))
 	require.NoError(t, project.Create(f.ctx, &networkingv1alpha1.ConnectorClass{
 		ObjectMeta: metav1.ObjectMeta{Name: f.class},
@@ -170,7 +171,7 @@ func (f *irohRelease) request() mcreconcile.Request {
 
 func (f *irohRelease) versions(reader client.Reader) ([]string, error) {
 	var list dnsv1alpha1.DNSRecordSetList
-	if err := reader.List(f.ctx, &list, client.InNamespace(f.r.Config.Connector.Iroh.DNSZoneRef.Namespace)); err != nil {
+	if err := reader.List(f.ctx, &list, client.InNamespace(f.zone)); err != nil {
 		return nil, err
 	}
 	versions := make([]string, 0, len(list.Items))
@@ -209,7 +210,7 @@ func (f *irohRelease) claimed() []string {
 	f.t.Helper()
 	var list dnsv1alpha1.DNSRecordSetList
 	require.NoError(f.t, f.records.List(f.ctx, &list,
-		client.InNamespace(f.r.Config.Connector.Iroh.DNSZoneRef.Namespace),
+		client.InNamespace(f.zone),
 		client.MatchingLabels{irohDNSClaimedByUIDLabel: f.uid}))
 	names := make([]string, 0, len(list.Items))
 	for _, drs := range list.Items {
@@ -224,7 +225,7 @@ func (f *irohRelease) foreignSet() client.ObjectKey {
 	drs := &dnsv1alpha1.DNSRecordSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "iroh-of-another-connector",
-			Namespace: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace,
+			Namespace: f.zone,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
 				irohDNSClaimedByUIDLabel:       holderUID,
@@ -368,7 +369,7 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 
 func TestIrohDNSRelease_ASetChangedSinceTheListStays(t *testing.T) {
 	f := newIrohRelease(t, connectorbinding.Observe)
-	old := client.ObjectKey{Namespace: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace, Name: f.setOf(1)}
+	old := client.ObjectKey{Namespace: f.zone, Name: f.setOf(1)}
 	f.report(f.boundKey(2))
 	raced := false
 	f.intercept(interceptor.Funcs{

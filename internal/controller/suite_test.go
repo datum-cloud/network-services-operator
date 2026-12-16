@@ -4,6 +4,7 @@ package controller
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,6 +74,14 @@ var planes = sync.OnceValues(func() ([]plane, error) {
 })
 
 var planeEnvironments []*envtest.Environment
+
+func goModuleDir(module string) (string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", module).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
 
 func TestMain(m *testing.M) {
 	code := m.Run()

@@ -5,11 +5,9 @@ package controller
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	envoygatewayv1alpha1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -36,9 +34,8 @@ var installedGatewayAPICRDURL = regexp.MustCompile(`^https://raw\.githubusercont
 func installedGatewayAPICRDPaths(t *testing.T) []string {
 	t.Helper()
 
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
+	moduleDir, err := goModuleDir("sigs.k8s.io/gateway-api")
 	require.NoError(t, err)
-	moduleDir := strings.TrimSpace(string(out))
 	require.NotEmpty(t, moduleDir)
 
 	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "gateway", "kustomization.yaml"))

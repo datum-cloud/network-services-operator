@@ -131,8 +131,7 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		return ctrl.Result{}, err
 	}
 	if !matches {
-		// Class doesn't route here. If we previously held a claim, release it.
-		return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, "")
+		return ctrl.Result{}, r.releaseCachedClaims(ctx, &connector, "")
 	}
 
 	if !controllerutil.ContainsFinalizer(&connector, irohDNSFinalizer) {
@@ -161,11 +160,11 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	if err := r.applyClaim(ctx, cl, &connector, desired); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, desired.Name)
+	return ctrl.Result{}, r.releaseCachedClaims(ctx, &connector, desired.Name)
 }
 
 func (r *IrohDNSReconciler) unpublish(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector, reason, message string) error {
-	if err := r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, ""); err != nil {
+	if err := r.releaseCachedClaims(ctx, connector, ""); err != nil {
 		return err
 	}
 	return r.setPublishedCondition(ctx, cl, connector, metav1.ConditionFalse, reason, message)
@@ -262,7 +261,6 @@ func (r *IrohDNSReconciler) displacesClaim(desired, existing *dnsv1alpha1.DNSRec
 		existing.Labels[irohDNSKeyBindingLabel] != string(connectorbinding.Verified)
 }
 
-// handleDeletion releases every claim and removes the finalizer.
 func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
@@ -275,6 +273,10 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *IrohDNSReconciler) releaseCachedClaims(ctx context.Context, connector *networkingv1alpha1.Connector, keep string) error {
+	return r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, keep)
 }
 
 func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, claimedBy client.ListOption, keep string) error {

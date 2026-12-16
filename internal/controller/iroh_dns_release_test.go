@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,9 +42,11 @@ type irohRelease struct {
 	t   *testing.T
 	ctx context.Context
 
-	scheme  *runtime.Scheme
-	project client.Client
-	records client.WithWatch
+	scheme     *runtime.Scheme
+	project    client.Client
+	records    client.WithWatch
+	downstream cluster.Cluster
+	cached     client.WithWatch
 
 	r         *IrohDNSReconciler
 	class     string
@@ -62,9 +65,14 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	require.NoError(t, err)
 	records, err := client.NewWithWatch(started[1].config, client.Options{Scheme: s})
 	require.NoError(t, err)
+	downstream, err := cluster.New(started[1].config, func(o *cluster.Options) { o.Scheme = s })
+	require.NoError(t, err)
+	cached, err := client.NewWithWatch(started[1].config, client.Options{Scheme: s, Cache: &client.CacheOptions{Reader: downstream.GetCache()}})
+	require.NoError(t, err)
 
 	suffix := scenarioSuffix(t)
-	f := &irohRelease{t: t, ctx: context.Background(), scheme: s, project: project, records: records, class: "iroh-" + suffix}
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &irohRelease{t: t, ctx: ctx, scheme: s, project: project, records: records, downstream: downstream, cached: cached, class: "iroh-" + suffix}
 
 	provider := &staticProvider{clusters: map[string]cluster.Cluster{
 		releaseProject: &planeCluster{scheme: s, client: project},
@@ -76,10 +84,20 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	})
 	require.NoError(t, err)
 	f.r = newReconciler()
-	f.r.mgr = mgr
 	f.r.Config.Connector.KeyBinding = mode
 	f.r.Config.Connector.Iroh.DNSZoneRef.Namespace = "dns-" + suffix
-	f.r.Downstream = &planeCluster{scheme: s, client: records}
+	f.r.Downstream = downstream
+	require.NoError(t, f.r.SetupWithManager(mgr))
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- downstream.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-stopped)
+	})
+	syncCtx, synced := context.WithTimeout(ctx, heardWithin)
+	defer synced()
+	require.True(t, downstream.GetCache().WaitForCacheSync(syncCtx), "the downstream cache syncs")
 
 	require.NoError(t, records.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.r.Config.Connector.Iroh.DNSZoneRef.Namespace}}))
 	require.NoError(t, project.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "proj-" + suffix}}))
@@ -150,10 +168,41 @@ func (f *irohRelease) request() mcreconcile.Request {
 	return mcreconcile.Request{ClusterName: releaseProject, Request: ctrl.Request{NamespacedName: f.connector}}
 }
 
+func (f *irohRelease) versions(reader client.Reader) ([]string, error) {
+	var list dnsv1alpha1.DNSRecordSetList
+	if err := reader.List(f.ctx, &list, client.InNamespace(f.r.Config.Connector.Iroh.DNSZoneRef.Namespace)); err != nil {
+		return nil, err
+	}
+	versions := make([]string, 0, len(list.Items))
+	for _, drs := range list.Items {
+		versions = append(versions, drs.Name+"@"+drs.ResourceVersion)
+	}
+	slices.Sort(versions)
+	return versions, nil
+}
+
+func (f *irohRelease) settle() {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		live, err := f.versions(f.records)
+		if err != nil {
+			return false
+		}
+		cached, err := f.versions(f.cached)
+		return err == nil && slices.Equal(live, cached)
+	}, heardWithin, 50*time.Millisecond, "the downstream cache shows the record sets of the API server")
+}
+
+func (f *irohRelease) tryReconcile() error {
+	f.t.Helper()
+	f.settle()
+	_, err := f.r.Reconcile(f.ctx, f.request())
+	return err
+}
+
 func (f *irohRelease) reconcile() {
 	f.t.Helper()
-	_, err := f.r.Reconcile(f.ctx, f.request())
-	require.NoError(f.t, err)
+	require.NoError(f.t, f.tryReconcile())
 }
 
 func (f *irohRelease) claimed() []string {
@@ -295,7 +344,7 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 }
 
 func (f *irohRelease) intercept(funcs interceptor.Funcs) {
-	f.r.Downstream = &planeCluster{scheme: f.scheme, client: interceptor.NewClient(f.records, funcs)}
+	f.r.Downstream = &fakeCluster{Cluster: f.downstream, cl: interceptor.NewClient(f.cached, funcs), reader: f.records}
 }
 
 func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
@@ -306,7 +355,7 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return refused },
 	})
 
-	_, err := f.r.Reconcile(f.ctx, f.request())
+	err := f.tryReconcile()
 
 	require.ErrorIs(t, err, refused)
 	assert.Equal(t, []string{f.setOf(1)}, f.claimed(), "the old set stays while the new one cannot be written")
@@ -335,7 +384,7 @@ func TestIrohDNSRelease_ASetChangedSinceTheListStays(t *testing.T) {
 		},
 	})
 
-	_, err := f.r.Reconcile(f.ctx, f.request())
+	err := f.tryReconcile()
 
 	require.True(t, raced, "the release deletes the set of the old key")
 	assert.True(t, apierrors.IsConflict(err), "the delete must answer Conflict: %v", err)

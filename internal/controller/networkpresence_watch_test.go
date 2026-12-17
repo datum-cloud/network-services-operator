@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
@@ -53,11 +54,7 @@ const (
 // does, and gives the lease up when stopped.
 func (s *presenceScenario) runReplica(resync, grace time.Duration, elect bool) (stop func()) {
 	s.t.Helper()
-	options := manager.Options{
-		Scheme:     s.hub.Scheme(),
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
-	}
+	options := processOptions(s.hub.Scheme())
 	if elect {
 		options.LeaderElection = true
 		options.LeaderElectionID = "networkpresence-" + s.hubNamespace
@@ -75,27 +72,39 @@ func (s *presenceScenario) runReplica(resync, grace time.Duration, elect bool) (
 		ResyncPeriod:         resync,
 	}
 	require.NoError(s.t, presence.SetupWithManager(mgr))
+	return runProcess(s.t, s.ctx, mgr.Start)
+}
 
-	ctx, cancel := context.WithCancel(s.ctx)
+func processOptions(scheme *runtime.Scheme) manager.Options {
+	return manager.Options{
+		Scheme:     scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+	}
+}
+
+func runProcess(t *testing.T, ctx context.Context, start func(context.Context) error) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
+	go func() { done <- start(ctx) }()
 
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			require.NoError(s.t, <-done)
+			require.NoError(t, <-done)
 		})
 	}
-	s.t.Cleanup(stop)
+	t.Cleanup(stop)
 	return stop
 }
 
-// eventually waits for a condition the running controller brings about. The
+// heard waits for a condition the running controller brings about. The
 // condition must not call require: it runs outside the test's goroutine.
-func (s *presenceScenario) eventually(what string, condition func() bool) {
-	s.t.Helper()
-	require.Eventually(s.t, condition, heardWithin, 50*time.Millisecond, what)
+func heard(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	require.Eventually(t, condition, heardWithin, 50*time.Millisecond, what)
 }
 
 // readContext reads the presence's context without failing the test, for a
@@ -112,14 +121,14 @@ func (s *presenceScenario) readContext() (*networkingv1alpha.NetworkContext, err
 func (s *presenceScenario) unclaimed() {
 	s.t.Helper()
 	binding := s.createBinding("consumer-a")
-	s.eventually("the presence is written", func() bool {
+	heard(s.t, "the presence is written", func() bool {
 		networkContext, err := s.readContext()
 		return err == nil && networkContext.Labels[networkingv1alpha.NetworkUIDLabel] != ""
 	})
 	s.replicateContext()
 
 	require.NoError(s.t, s.hub.Delete(s.ctx, binding))
-	s.eventually("the presence waits out its grace", func() bool {
+	heard(s.t, "the presence waits out its grace", func() bool {
 		networkContext, err := s.readContext()
 		return err == nil &&
 			networkContext.Annotations[networkingv1alpha.NetworkContextUnclaimedSinceAnnotation] != ""
@@ -177,7 +186,7 @@ func TestANetworkDeletedAfterARestartReachesAPresenceNothingDeclares(t *testing.
 
 			s.deleteNetwork()
 
-			s.eventually("the network's deletion ends the presence, and the network can go", s.networkFinishes)
+			heard(s.t, "the network's deletion ends the presence, and the network can go", s.networkFinishes)
 		})
 	}
 }
@@ -232,7 +241,7 @@ func TestANetworkDeletedAfterARestartReachesAPresenceDeclaredInItsProject(t *tes
 			} else {
 				stop := s.runPresence(resync)
 				hubBinding := s.createBinding("consumer-a")
-				s.eventually("the presence is written", func() bool {
+				heard(s.t, "the presence is written", func() bool {
 					_, err := s.readContext()
 					return err == nil
 				})
@@ -246,7 +255,7 @@ func TestANetworkDeletedAfterARestartReachesAPresenceDeclaredInItsProject(t *tes
 
 			s.deleteNetwork()
 
-			s.eventually("the network's deletion ends the presence, and the network can go", s.networkFinishes)
+			heard(s.t, "the network's deletion ends the presence, and the network can go", s.networkFinishes)
 		})
 	}
 }
@@ -281,7 +290,7 @@ func TestAPresenceWritesNothingWhenOnlyItsHubCopyChanges(t *testing.T) {
 			s.runPresence(time.Hour)
 			if declared {
 				s.createBinding("consumer-a")
-				s.eventually("the presence is written", func() bool {
+				heard(s.t, "the presence is written", func() bool {
 					_, err := s.readContext()
 					return err == nil
 				})
@@ -298,7 +307,7 @@ func TestAPresenceWritesNothingWhenOnlyItsHubCopyChanges(t *testing.T) {
 				"a copy that changed alone brings no write")
 			s.deleteNetwork()
 			s.touchCopy(1)
-			s.eventually("the copy's change still reaches the presence", func() bool {
+			heard(s.t, "the copy's change still reaches the presence", func() bool {
 				networkContext, err := s.readContext()
 				return apierrors.IsNotFound(err) || (err == nil && networkContext.Spec.NetworkDeleting)
 			})
@@ -323,7 +332,7 @@ func TestAPresenceOutlivesItsHubCopyGoing(t *testing.T) {
 	require.NotEmpty(t, networkContext.Annotations[networkingv1alpha.NetworkContextUnclaimedSinceAnnotation])
 
 	s.deleteNetwork()
-	s.eventually("the network's deletion still ends the presence", s.networkFinishes)
+	heard(s.t, "the network's deletion still ends the presence", s.networkFinishes)
 }
 
 // Replicas wait for one lease, and only its holder acts. The replica that takes
@@ -340,7 +349,7 @@ func TestANewLeaderBringsBackEveryPresence(t *testing.T) {
 	s.requireContextLive("the standby does nothing while another replica holds the lease")
 
 	stopLeader()
-	s.eventually("the new leader brings the presence back and ends it", func() bool {
+	heard(s.t, "the new leader brings the presence back and ends it", func() bool {
 		_, err := s.readContext()
 		return apierrors.IsNotFound(err)
 	})
@@ -356,7 +365,7 @@ func TestAPresenceNothingDeclaresEndsAtItsGraceAfterARestart(t *testing.T) {
 
 	s.runPresence(time.Hour)
 
-	s.eventually("the presence ends once its grace is over", func() bool {
+	heard(s.t, "the presence ends once its grace is over", func() bool {
 		_, err := s.readContext()
 		return apierrors.IsNotFound(err)
 	})
@@ -385,7 +394,7 @@ func TestANetworkDeletionReachesAPresenceNothingDeclaresAtOnce(t *testing.T) {
 	s.deleteNetwork()
 	require.NoError(t, s.hub.Delete(s.ctx, mirror))
 
-	s.eventually("the network's deletion ends the presence well before its resync", s.networkFinishes)
+	heard(s.t, "the network's deletion ends the presence well before its resync", s.networkFinishes)
 }
 
 // hubCopy writes the hub copy of a context of network at location into a hub

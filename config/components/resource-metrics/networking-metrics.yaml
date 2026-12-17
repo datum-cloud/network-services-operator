@@ -121,7 +121,7 @@ spec:
                 - name: network_name
                   value: "object.spec.network.name"
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: "has(object.spec.network.namespace) ? object.spec.network.namespace : object.metadata.namespace"
 
     - name: network-binding-owner
       resource:
@@ -142,7 +142,7 @@ spec:
                 - name: network_name
                   value: "object.spec.network.name"
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: "has(object.spec.network.namespace) ? object.spec.network.namespace : object.metadata.namespace"
                 - name: owner_kind
                   value: "item.kind"
                 - name: owner_name
@@ -172,7 +172,7 @@ spec:
                 - name: network_name
                   value: "object.spec.network.name"
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: "has(object.spec.network.namespace) ? object.spec.network.namespace : object.metadata.namespace"
                 - name: condition
                   value: "item.type"
                 - name: reason
@@ -341,9 +341,13 @@ spec:
                 - name: uid
                   value: "object.metadata.uid"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
 
     - name: subnet-owner
       resource:
@@ -362,9 +366,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: owner_kind
                   value: "item.kind"
                 - name: owner_name
@@ -392,9 +400,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: condition
                   value: "item.type"
                 - name: reason
@@ -420,9 +432,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: condition
                   value: "item.type"
                 - name: reason
@@ -451,9 +467,13 @@ spec:
                 - name: uid
                   value: "object.metadata.uid"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: cloud_datum_net_network_context
                   value: |
                     has(object.metadata.labels) && 'cloud_datum_net_network_context' in object.metadata.labels ?
@@ -484,9 +504,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: owner_kind
                   value: "item.kind"
                 - name: owner_name
@@ -514,9 +538,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: condition
                   value: "item.type"
                 - name: reason
@@ -542,9 +570,13 @@ spec:
                 - name: namespace
                   value: "object.metadata.namespace"
                 - name: network_name
-                  value: "object.spec.network.name"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.labels['networking.datumapis.com/network'] : ''
                 - name: network_namespace
-                  value: "object.spec.network.namespace"
+                  value: |
+                    has(object.metadata.labels) && 'networking.datumapis.com/network' in object.metadata.labels ?
+                      object.metadata.namespace : ''
                 - name: condition
                   value: "item.type"
                 - name: reason

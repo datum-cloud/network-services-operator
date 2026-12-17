@@ -31,6 +31,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	go.datum.net/datumctl v0.23.3
 	go.datum.net/galactic v0.11.1-0.20261208165323-144cc03cb121
+	go.datum.net/resource-metrics v0.0.13
 	go.miloapis.com/activity v0.7.4
 	go.miloapis.com/dns v0.16.1
 	go.miloapis.com/instrumentation v0.6.0

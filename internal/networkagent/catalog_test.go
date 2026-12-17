@@ -195,3 +195,11 @@ func TestSameReasonOnDifferentKindsIsExplainedPerKind(t *testing.T) {
 	assert.Equal(t, ActionabilityUser, network.Actionability)
 	assert.Equal(t, ActionabilityTransient, location.Actionability)
 }
+
+func TestTheCatalogExplainsALocationWaitingForItsSubnetAsAWait(t *testing.T) {
+	info, ok := ExplainReason(KindNetworkContext, "Ready", "SubnetNotReady")
+	require.True(t, ok, "a location waiting for its Subnet falls back to raising it with Datum")
+	assert.Equal(t, ActionabilityTransient, info.Actionability)
+	assert.Equal(t, ScopeLocation, info.Scope)
+	assert.Positive(t, info.ExpectedDuration)
+}

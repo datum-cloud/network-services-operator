@@ -11,14 +11,17 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mccontext "sigs.k8s.io/multicluster-runtime/pkg/context"
+	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
@@ -145,7 +148,11 @@ func (r *NetworkContextReconciler) reportReady(
 	cl client.Client,
 	networkContext *networkingv1alpha.NetworkContext,
 ) error {
-	if !setNetworkContextReady(networkContext) {
+	subnet, err := recordedSubnet(ctx, cl, networkContext)
+	if err != nil {
+		return err
+	}
+	if !setNetworkContextReady(networkContext, subnet) {
 		return nil
 	}
 
@@ -155,16 +162,38 @@ func (r *NetworkContextReconciler) reportReady(
 	return nil
 }
 
+func recordedSubnet(
+	ctx context.Context,
+	cl client.Reader,
+	networkContext *networkingv1alpha.NetworkContext,
+) (*networkingv1alpha.Subnet, error) {
+	name := networkContext.Status.IPv6SubnetName()
+	if name == "" {
+		return nil, nil
+	}
+
+	var subnet networkingv1alpha.Subnet
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: networkContext.Namespace, Name: name}, &subnet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed reading subnet %q: %w", name, err)
+	}
+	return &subnet, nil
+}
+
 // setNetworkContextReady derives Ready from the subnet this location is
-// addressed from. Allocation is the only thing a context waits on, so Ready
-// carries that condition's own reason rather than a second vocabulary for the
-// same failures.
+// addressed from. Ready carries the allocation's own reason rather than a
+// second vocabulary for the same failures.
 //
 // A location nothing is allocated for — no IPAM configured, no subnet class, or
 // a network carrying no IPv6 — has nothing outstanding and is present as soon as
 // it exists. IPAMAllocated is written only where an allocation was attempted, so
 // its absence is what says so.
-func setNetworkContextReady(networkContext *networkingv1alpha.NetworkContext) bool {
+func setNetworkContextReady(
+	networkContext *networkingv1alpha.NetworkContext,
+	subnet *networkingv1alpha.Subnet,
+) bool {
 	ready := metav1.Condition{
 		Type:               networkingv1alpha.NetworkContextReady,
 		Status:             metav1.ConditionTrue,
@@ -180,10 +209,35 @@ func setNetworkContextReady(networkContext *networkingv1alpha.NetworkContext) bo
 		if allocated.Status != metav1.ConditionTrue {
 			ready.Status = allocated.Status
 			ready.Reason = allocated.Reason
+		} else if waiting := subnetNotReady(networkContext, subnet); waiting != "" {
+			ready.Status = metav1.ConditionFalse
+			ready.Reason = networkingv1alpha.NetworkContextReadyReasonSubnetNotReady
+			ready.Message = waiting
 		}
 	}
 
 	return apimeta.SetStatusCondition(&networkContext.Status.Conditions, ready)
+}
+
+func subnetNotReady(networkContext *networkingv1alpha.NetworkContext, subnet *networkingv1alpha.Subnet) string {
+	name := networkContext.Status.IPv6SubnetName()
+	if name == "" {
+		return "This location names no Subnet yet"
+	}
+	if subnet == nil {
+		return fmt.Sprintf("Subnet %q does not exist yet", name)
+	}
+	if !subnet.DeletionTimestamp.IsZero() {
+		return fmt.Sprintf("Subnet %q is being deleted", subnet.Name)
+	}
+	ready := apimeta.FindStatusCondition(subnet.Status.Conditions, networkingv1alpha.SubnetReady)
+	if ready == nil || ready.ObservedGeneration != subnet.Generation {
+		return fmt.Sprintf("Subnet %q has not reported on generation %d", subnet.Name, subnet.Generation)
+	}
+	if ready.Status != metav1.ConditionTrue {
+		return fmt.Sprintf("Subnet %q is not ready: %s: %s", subnet.Name, ready.Reason, ready.Message)
+	}
+	return ""
 }
 
 // reconcileSubnet holds the range this network is addressed from in this
@@ -541,6 +595,11 @@ func (r *NetworkContextReconciler) SetupWithManager(mgr mcmanager.Manager) error
 	r.mgr = mgr
 	return mcbuilder.ControllerManagedBy(mgr).
 		For(&networkingv1alpha.NetworkContext{}, mcbuilder.WithEngageWithLocalCluster(false)).
+		Watches(
+			&networkingv1alpha.Subnet{},
+			mchandler.EnqueueRequestForOwner(&networkingv1alpha.NetworkContext{}, handler.OnlyControllerOwner()),
+			mcbuilder.WithEngageWithLocalCluster(false),
+		).
 		Named("networkcontext").
 		Complete(r)
 }

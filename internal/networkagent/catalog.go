@@ -270,6 +270,15 @@ var locationCatalog = append(addressing(KindNetworkContext, ScopeLocation, "this
 			Skill:            SkillNetworkInLocation,
 			ExpectedDuration: windowRemoval,
 		}),
+	entry(KindNetworkContext, networkingv1alpha.NetworkContextReady,
+		networkingv1alpha.NetworkContextReadyReasonSubnetNotReady, ReasonInfo{
+			Actionability:    ActionabilityTransient,
+			Scope:            ScopeLocation,
+			Explanation:      "This location's address range is not yet in place on the network here, so nothing can join the network in this location yet.",
+			Remediation:      remediationWait,
+			Skill:            SkillNetworkInLocation,
+			ExpectedDuration: windowDataPlane,
+		}),
 
 	entry(KindNetworkBinding, networkingv1alpha.NetworkBindingReady, networkingv1alpha.NetworkBindingReasonPending,
 		notStarted(ScopeLocation, "this workload's use of the network in this location")),

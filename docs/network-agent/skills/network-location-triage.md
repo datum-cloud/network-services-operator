@@ -33,6 +33,9 @@ The same address reasons as on a network (see `network-not-ready`), but for this
 location's range only. `Terminating` means it is being removed; wait unless
 stalled.
 
+`SubnetNotReady` only points at the location's address range. The tool follows
+it; report what the range says instead.
+
 ## The location's address range
 
 `NotProgrammed` or `ProgrammingInProgress` on a location's address range means

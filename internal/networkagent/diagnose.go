@@ -211,7 +211,7 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		causes = append(causes, failingCauses(subject{
 			object: fmt.Sprintf("network %s in %s", n.Name, loc), kind: KindNetworkContext, name: c.Name,
 			location: loc, created: c.CreationTimestamp, fallback: ScopeLocation,
-		}, c.Status.Conditions, []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}, now)...)
+		}, c.Status.Conditions, contextCauseTypes(ne, c), now)...)
 	}
 
 	for i := range ne.bindings {
@@ -240,7 +240,7 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		causes = append(causes, failingCauses(subject{
 			object: fmt.Sprintf("address range for network %s in %s", n.Name, loc), kind: KindSubnet, name: s.Name,
 			location: loc, created: s.CreationTimestamp, fallback: ScopeLocation,
-		}, s.Status.Conditions, []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}, now)...)
+		}, s.Status.Conditions, subnetCauseTypes, now)...)
 	}
 
 	for i := range ne.claims {
@@ -259,6 +259,31 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		}, now)...)
 	}
 	return causes
+}
+
+var subnetCauseTypes = []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}
+
+func contextCauseTypes(ne *networkEvidence, c *networkingv1alpha.NetworkContext) []string {
+	ready := apimeta.FindStatusCondition(c.Status.Conditions, networkingv1alpha.NetworkContextReady)
+	if ready != nil && isPointer(KindNetworkContext, ready.Type, ready.Reason) && subnetFailing(ne, c.Status.IPv6SubnetName()) {
+		return []string{networkingv1alpha.NetworkContextIPAMAllocated}
+	}
+	return []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}
+}
+
+func subnetFailing(ne *networkEvidence, name string) bool {
+	for i := range ne.subnets {
+		s := &ne.subnets[i]
+		if s.Name != name {
+			continue
+		}
+		for _, t := range subnetCauseTypes {
+			if c := apimeta.FindStatusCondition(s.Status.Conditions, t); c != nil && Failing(*c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func locationKnown(ne *networkEvidence, loc string) bool {

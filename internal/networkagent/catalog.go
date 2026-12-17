@@ -701,6 +701,7 @@ func AllReasons() []ReasonInfo {
 }
 
 var pointerKeys = map[Key]struct{}{
+	{KindNetworkContext, networkingv1alpha.NetworkContextReady, networkingv1alpha.NetworkContextReadyReasonSubnetNotReady}:                   {},
 	{KindNetworkBinding, networkingv1alpha.NetworkBindingReady, networkingv1alpha.NetworkBindingReasonNetworkContextNotReady}:                {},
 	{KindNetworkInterfaceClaim, networkingv1alpha.NetworkInterfaceClaimReady, notPrefix + networkingv1alpha.NetworkInterfaceClaimBound}:      {},
 	{KindNetworkInterfaceClaim, networkingv1alpha.NetworkInterfaceClaimReady, notPrefix + networkingv1alpha.NetworkInterfaceClaimAllocated}:  {},

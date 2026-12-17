@@ -101,8 +101,10 @@ Three rules matter:
    cause once.
 3. **Some reasons only point somewhere else.** A workload's attachment saying
    `NetworkContextNotReady` means "look at the network in that location"; the
-   location says why. An interface saying `NotPrepared` means "look at
-   `Prepared`". `network_diagnose` follows these; do not report the pointer.
+   location says why. The network in a location saying `SubnetNotReady` means
+   "look at that location's address range"; the range says why. An interface
+   saying `NotPrepared` means "look at `Prepared`". `network_diagnose` follows
+   these; do not report the pointer.
 
 `HolderAvailable` is not a network step. It is the instance telling Datum
 whether it can serve. False there is a workload question.

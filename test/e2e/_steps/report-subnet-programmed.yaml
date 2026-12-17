@@ -1,0 +1,132 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/step-template-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: StepTemplate
+metadata:
+  name: report-subnet-programmed
+spec:
+  try:
+    - description: The context is live and names the Subnet it publishes its range on.
+      assert:
+        cluster: nso-standard
+        timeout: 2m
+        resource:
+          apiVersion: networking.datumapis.com/v1alpha
+          kind: NetworkContext
+          metadata:
+            name: ($contextName)
+            namespace: ($contextNamespace)
+            (deletionTimestamp == null): true
+          status:
+            ipam:
+              (ipv6SubnetRef.name != null): true
+
+    - description: Read the context's UID, its Subnet, and the hub namespace for the Subnet's copy.
+      script:
+        cluster: nso-standard
+        skipCommandOutput: true
+        env:
+          - name: CONTEXT
+            value: ($contextName)
+          - name: NAMESPACE
+            value: ($contextNamespace)
+        content: |
+          set -eu
+          uid=$(kubectl -n "$NAMESPACE" get networkcontext "$CONTEXT" -o jsonpath='{.metadata.uid}')
+          subnet=$(kubectl -n "$NAMESPACE" get networkcontext "$CONTEXT" -o jsonpath='{.status.ipam.ipv6SubnetRef.name}')
+          namespaceUID=$(kubectl get namespace "$NAMESPACE" -o jsonpath='{.metadata.uid}')
+          printf '{"context":"%s","subnet":"%s","hubNamespace":"ns-%s"}' "$uid" "$subnet" "$namespaceUID"
+        outputs:
+          - name: contextUID
+            value: (json_parse($stdout).context)
+          - name: subnetName
+            value: (json_parse($stdout).subnet)
+          - name: hubNamespace
+            value: (json_parse($stdout).hubNamespace)
+
+    - description: |
+        The Subnet is the live context's own. A context written again under the same name publishes a new Subnet under the same name.
+      assert:
+        cluster: nso-standard
+        timeout: 2m
+        resource:
+          apiVersion: networking.datumapis.com/v1alpha
+          kind: Subnet
+          metadata:
+            name: ($subnetName)
+            namespace: ($contextNamespace)
+            (deletionTimestamp == null): true
+            (ownerReferences[?controller == `true`] | [0].uid): ($contextUID)
+
+    - description: Read the Subnet's generation and spec.
+      script:
+        cluster: nso-standard
+        skipCommandOutput: true
+        env:
+          - name: SUBNET
+            value: ($subnetName)
+          - name: NAMESPACE
+            value: ($contextNamespace)
+        content: |
+          set -eu
+          kubectl -n "$NAMESPACE" get subnets.networking.datumapis.com "$SUBNET" -o json
+        outputs:
+          - name: subnetGeneration
+            value: (to_string(json_parse($stdout).metadata.generation))
+          - name: subnetSpec
+            value: (json_parse($stdout).spec)
+
+    - description: |
+        Write the Subnet's hub copy as the replicator does. The replicator skips a namespace with an upstream-namespace label, and each e2e project namespace has one for IPAM routing.
+      apply:
+        cluster: nso-infra
+        resource:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: ($hubNamespace)
+
+    - apply:
+        cluster: nso-infra
+        resource:
+          apiVersion: networking.datumapis.com/v1alpha
+          kind: Subnet
+          metadata:
+            name: ($subnetName)
+            namespace: ($hubNamespace)
+            labels:
+              meta.datumapis.com/upstream-cluster-name: cluster-single
+              meta.datumapis.com/upstream-namespace: ($contextNamespace)
+              meta.datumapis.com/upstream-name: ($subnetName)
+            annotations:
+              networking.datumapis.com/upstream-generation: ($subnetGeneration)
+          spec: ($subnetSpec)
+
+    - description: Report the hub copy programmed against that generation, as the cell does.
+      script:
+        cluster: nso-infra
+        env:
+          - name: SUBNET
+            value: ($subnetName)
+          - name: GENERATION
+            value: ($subnetGeneration)
+          - name: HUB_NAMESPACE
+            value: ($hubNamespace)
+        content: |
+          set -eu
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          kubectl -n "$HUB_NAMESPACE" patch subnets.networking.datumapis.com "$SUBNET" --subresource=status --type=merge -p \
+            '{"status":{"conditions":[{"type":"Programmed","status":"True","reason":"Programmed","observedGeneration":'"$GENERATION"',"lastTransitionTime":"'"$now"'","message":"Reported by the e2e stand-in for the cell"}]}}'
+
+    - description: The Subnet controller carries the report back to the upstream Subnet.
+      assert:
+        cluster: nso-standard
+        timeout: 1m
+        resource:
+          apiVersion: networking.datumapis.com/v1alpha
+          kind: Subnet
+          metadata:
+            name: ($subnetName)
+            namespace: ($contextNamespace)
+          status:
+            (conditions[?type == 'Programmed'] | [0].status): "True"
+            (conditions[?type == 'Ready'] | [0].status): "True"

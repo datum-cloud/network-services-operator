@@ -146,6 +146,14 @@ spec:
                   namespace: presence-ready-project
                   name: presence-ready-net-presence-ready-loc
 
+    - name: The location's cell reports the range in place
+      use:
+        template: ../_steps/report-subnet-programmed.yaml
+        with:
+          bindings:
+            - { name: contextName, value: presence-ready-net-presence-ready-loc }
+            - { name: contextNamespace, value: presence-ready-project }
+
     - name: Assert the consumer is told it may proceed
       try:
         - wait:

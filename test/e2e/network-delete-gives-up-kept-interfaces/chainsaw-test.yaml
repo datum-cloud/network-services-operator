@@ -85,6 +85,17 @@ spec:
                   apiGroup: networking.datumapis.com
                   kind: LoadBalancer
                   name: kept-delete-consumer
+
+    - name: The location's cell reports the range in place
+      use:
+        template: ../_steps/report-subnet-programmed.yaml
+        with:
+          bindings:
+            - { name: contextName, value: kept-delete-net-us-central-1 }
+            - { name: contextNamespace, value: kept-delete-project }
+
+    - name: The network is present in the location
+      try:
         - assert:
             timeout: 2m
             resource:

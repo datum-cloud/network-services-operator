@@ -125,7 +125,7 @@ func TestANetworkWithoutIPv6IsTheCustomersToFix(t *testing.T) {
 }
 
 func TestTheWalkFollowsAWorkloadsAttachmentToTheLocationThatSaysWhy(t *testing.T) {
-	ctx := readyContext("default", "us-east-1")
+	ctx := readyContext("us-east-1")
 	ctx.Status.Conditions = []metav1.Condition{
 		cond("IPAMAllocated", "AllocationFailed", metav1.ConditionFalse, time.Hour),
 		cond("Ready", "AllocationFailed", metav1.ConditionFalse, time.Hour),
@@ -157,7 +157,7 @@ func TestTheWalkFollowsAWorkloadsAttachmentToTheLocationThatSaysWhy(t *testing.T
 }
 
 func waitingForItsSubnet(subnetConditions ...metav1.Condition) (networkingv1alpha.NetworkContext, networkingv1alpha.Subnet) {
-	ctx := readyContext("default", "us-east-1")
+	ctx := readyContext("us-east-1")
 	ctx.Status.IPAM = &networkingv1alpha.NetworkContextIPAMStatus{
 		IPv6SubnetRef: &networkingv1alpha.LocalSubnetReference{Name: "default-us-east-1-ipv6"},
 	}
@@ -348,7 +348,7 @@ func TestGetShowsLocationsWorkloadsServicesAndKeptInterfaces(t *testing.T) {
 	}
 	r := &fakeReader{
 		networks: []networkingv1alpha.Network{readyNetwork("default")},
-		contexts: []networkingv1alpha.NetworkContext{readyContext("default", "dfw")},
+		contexts: []networkingv1alpha.NetworkContext{readyContext("dfw")},
 		subnets:  []networkingv1alpha.Subnet{sub},
 		interfaces: []networkingv1alpha.NetworkInterface{
 			boundInterface("api-0", "dfw", "api", true),

@@ -105,11 +105,11 @@ func readyNetwork(name string) networkingv1alpha.Network {
 	}
 }
 
-func readyContext(network, location string) networkingv1alpha.NetworkContext {
+func readyContext(location string) networkingv1alpha.NetworkContext {
 	return networkingv1alpha.NetworkContext{
-		ObjectMeta: meta(network+"-"+location, nil),
+		ObjectMeta: meta("default-"+location, nil),
 		Spec: networkingv1alpha.NetworkContextSpec{
-			Network:  networkingv1alpha.LocalNetworkRef{Name: network},
+			Network:  networkingv1alpha.LocalNetworkRef{Name: "default"},
 			Location: locationRef(location),
 		},
 		Status: networkingv1alpha.NetworkContextStatus{Conditions: []metav1.Condition{

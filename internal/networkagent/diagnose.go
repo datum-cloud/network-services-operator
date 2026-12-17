@@ -201,17 +201,17 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		created: n.CreationTimestamp, fallback: ScopeNetwork,
 	}, n.Status.Conditions, []string{networkingv1alpha.NetworkIPAMAllocated, networkingv1alpha.NetworkReady}, now)...)
 
-	readyContexts := map[string]bool{}
+	failingLocations := map[string]bool{}
 	for i := range ne.contexts {
 		c := &ne.contexts[i]
 		loc := c.Spec.Location.Name
-		if apimeta.IsStatusConditionTrue(c.Status.Conditions, networkingv1alpha.NetworkContextReady) {
-			readyContexts[loc] = true
+		if anyFailing(c.Status.Conditions, contextCauseTypes) {
+			failingLocations[loc] = true
 		}
 		causes = append(causes, failingCauses(subject{
 			object: fmt.Sprintf("network %s in %s", n.Name, loc), kind: KindNetworkContext, name: c.Name,
 			location: loc, created: c.CreationTimestamp, fallback: ScopeLocation,
-		}, c.Status.Conditions, contextCauseTypes(ne, c), now)...)
+		}, c.Status.Conditions, reportedContextTypes(ne, c), now)...)
 	}
 
 	for i := range ne.bindings {
@@ -221,7 +221,7 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 			continue
 		}
 		loc := b.Spec.Location.Name
-		if isPointer(KindNetworkBinding, ready.Type, ready.Reason) && locationKnown(ne, loc) {
+		if isPointer(KindNetworkBinding, ready.Type, ready.Reason) && failingLocations[loc] {
 			continue
 		}
 		workload := ""
@@ -261,34 +261,32 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 	return causes
 }
 
-var subnetCauseTypes = []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}
+var (
+	subnetCauseTypes  = []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}
+	contextCauseTypes = []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}
+)
 
-func contextCauseTypes(ne *networkEvidence, c *networkingv1alpha.NetworkContext) []string {
+func reportedContextTypes(ne *networkEvidence, c *networkingv1alpha.NetworkContext) []string {
 	ready := apimeta.FindStatusCondition(c.Status.Conditions, networkingv1alpha.NetworkContextReady)
 	if ready != nil && isPointer(KindNetworkContext, ready.Type, ready.Reason) && subnetFailing(ne, c.Status.IPv6SubnetName()) {
 		return []string{networkingv1alpha.NetworkContextIPAMAllocated}
 	}
-	return []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}
+	return contextCauseTypes
 }
 
 func subnetFailing(ne *networkEvidence, name string) bool {
 	for i := range ne.subnets {
 		s := &ne.subnets[i]
-		if s.Name != name {
-			continue
-		}
-		for _, t := range subnetCauseTypes {
-			if c := apimeta.FindStatusCondition(s.Status.Conditions, t); c != nil && Failing(*c) {
-				return true
-			}
+		if s.Name == name && anyFailing(s.Status.Conditions, subnetCauseTypes) {
+			return true
 		}
 	}
 	return false
 }
 
-func locationKnown(ne *networkEvidence, loc string) bool {
-	for _, c := range ne.contexts {
-		if c.Spec.Location.Name == loc {
+func anyFailing(conditions []metav1.Condition, types []string) bool {
+	for _, t := range types {
+		if c := apimeta.FindStatusCondition(conditions, t); c != nil && Failing(*c) {
 			return true
 		}
 	}

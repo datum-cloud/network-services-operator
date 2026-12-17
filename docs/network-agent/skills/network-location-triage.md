@@ -24,8 +24,10 @@ reporting a reason, which `network_diagnose` returns with the location named.
 | `NetworkContextTerminating` | The network is being removed from that location and will be set up again | Nobody, unless stalled |
 | `Pending`, `Unknown` | Not looked at yet | Nobody, unless stalled |
 
-`NetworkContextNotReady` only points at the location's own state. The tool
-follows it; report what the location says instead.
+`NetworkContextNotReady` only points at the location's own state. When the
+location reports a fault, the tool returns that fault; report it instead. When
+the location reports nothing wrong, the tool returns `NetworkContextNotReady`
+itself; report it as the wait.
 
 ## Reasons on the network in a location
 
@@ -33,8 +35,10 @@ The same address reasons as on a network (see `network-not-ready`), but for this
 location's range only. `Terminating` means it is being removed; wait unless
 stalled.
 
-`SubnetNotReady` only points at the location's address range. The tool follows
-it; report what the range says instead.
+`SubnetNotReady` only points at the location's address range. When the range
+reports a fault, the tool returns that fault; report it instead. When the range
+reports nothing wrong, the tool returns `SubnetNotReady` itself; report it as
+the wait.
 
 ## The location's address range
 

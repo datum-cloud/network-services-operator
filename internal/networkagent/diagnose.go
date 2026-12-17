@@ -318,7 +318,7 @@ func claimCauses(claim *networkingv1alpha.NetworkInterfaceClaim, now time.Time) 
 	reported := *ready
 	if isPointer(KindNetworkInterfaceClaim, ready.Type, ready.Reason) {
 		unmet := strings.TrimPrefix(ready.Reason, notPrefix)
-		if c := apimeta.FindStatusCondition(claim.Status.Conditions, unmet); c != nil {
+		if c := apimeta.FindStatusCondition(claim.Status.Conditions, unmet); c != nil && Failing(*c) {
 			reported = *c
 		}
 	}

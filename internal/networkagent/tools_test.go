@@ -233,6 +233,16 @@ func TestTheDiagnosisReportsAWaitWhoseTargetSaysNothing(t *testing.T) {
 			fakeReader{contexts: []networkingv1alpha.NetworkContext{readyContext("us-east-1")}, bindings: workload},
 			KindNetworkBinding, "NetworkContextNotReady", ScopeLocation,
 		},
+		"an instance whose step is missing": {
+			fakeReader{claims: []networkingv1alpha.NetworkInterfaceClaim{waitingForItsStep()}},
+			KindNetworkInterfaceClaim, "NotBound", ScopeInstance,
+		},
+		"an instance whose step has nothing failing": {
+			fakeReader{claims: []networkingv1alpha.NetworkInterfaceClaim{
+				waitingForItsStep(cond("Bound", "Bound", metav1.ConditionTrue, time.Minute)),
+			}},
+			KindNetworkInterfaceClaim, "NotBound", ScopeInstance,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.evidence.networks = []networkingv1alpha.Network{readyNetwork("default")}
@@ -299,18 +309,22 @@ func TestAMissingNetworkNamedByAWorkloadIsReportedOnTheWorkload(t *testing.T) {
 	assert.Equal(t, ActionabilityUser, d.RootCause.Actionability)
 }
 
-func TestAnInterfaceClaimPointingAtAStepReportsTheStep(t *testing.T) {
-	claim := networkingv1alpha.NetworkInterfaceClaim{
+func waitingForItsStep(stepConditions ...metav1.Condition) networkingv1alpha.NetworkInterfaceClaim {
+	return networkingv1alpha.NetworkInterfaceClaim{
 		ObjectMeta: meta("api-0-eth0", map[string]string{WorkloadNameLabel: "api"}),
 		Spec:       networkingv1alpha.NetworkInterfaceClaimSpec{Network: networkingv1alpha.LocalNetworkRef{Name: "default"}},
-		Status: networkingv1alpha.NetworkInterfaceClaimStatus{Conditions: []metav1.Condition{
-			cond("Bound", "AddressFamilyNotCarried", metav1.ConditionFalse, time.Hour),
-			cond("Ready", "NotBound", metav1.ConditionFalse, time.Hour),
-		}},
+		Status: networkingv1alpha.NetworkInterfaceClaimStatus{Conditions: append(stepConditions,
+			cond("Ready", "NotBound", metav1.ConditionFalse, time.Minute),
+		)},
 	}
+}
+
+func TestAnInterfaceClaimPointingAtAStepReportsTheStep(t *testing.T) {
 	d := diagnose(t, &fakeReader{
 		networks: []networkingv1alpha.Network{readyNetwork("default")},
-		claims:   []networkingv1alpha.NetworkInterfaceClaim{claim},
+		claims: []networkingv1alpha.NetworkInterfaceClaim{
+			waitingForItsStep(cond("Bound", "AddressFamilyNotCarried", metav1.ConditionFalse, time.Hour)),
+		},
 	}, "default")
 	require.NotNil(t, d.RootCause)
 	assert.Equal(t, "AddressFamilyNotCarried", d.RootCause.Reason)

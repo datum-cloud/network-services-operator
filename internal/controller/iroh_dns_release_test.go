@@ -39,13 +39,13 @@ import (
 
 const releaseProject = "release-project"
 
-type irohRelease struct {
+type irohReleaseFixture struct {
 	t   *testing.T
 	ctx context.Context
 
 	scheme     *runtime.Scheme
 	project    client.Client
-	records    client.WithWatch
+	live       client.WithWatch
 	downstream cluster.Cluster
 	cached     client.WithWatch
 
@@ -56,7 +56,7 @@ type irohRelease struct {
 	uid       string
 }
 
-func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
+func newIrohReleaseFixture(t *testing.T, mode connectorbinding.Mode) *irohReleaseFixture {
 	t.Helper()
 	started := sharedPlanes(t)
 	s := runtime.NewScheme()
@@ -65,7 +65,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	require.NoError(t, dnsv1alpha1.AddToScheme(s))
 	project, err := client.New(started[0].config, client.Options{Scheme: s})
 	require.NoError(t, err)
-	records, err := client.NewWithWatch(started[1].config, client.Options{Scheme: s})
+	live, err := client.NewWithWatch(started[1].config, client.Options{Scheme: s})
 	require.NoError(t, err)
 	downstream, err := cluster.New(started[1].config, func(o *cluster.Options) { o.Scheme = s })
 	require.NoError(t, err)
@@ -74,7 +74,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 
 	suffix := scenarioSuffix(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &irohRelease{t: t, ctx: ctx, scheme: s, project: project, records: records, downstream: downstream, cached: cached, class: "iroh-" + suffix, zone: "dns-" + suffix}
+	f := &irohReleaseFixture{t: t, ctx: ctx, scheme: s, project: project, live: live, downstream: downstream, cached: cached, class: "iroh-" + suffix, zone: "dns-" + suffix}
 
 	provider := &staticProvider{clusters: map[string]cluster.Cluster{
 		releaseProject: &planeCluster{scheme: s, client: project},
@@ -101,7 +101,7 @@ func newIrohRelease(t *testing.T, mode connectorbinding.Mode) *irohRelease {
 	defer synced()
 	require.True(t, downstream.GetCache().WaitForCacheSync(syncCtx), "the downstream cache syncs")
 
-	require.NoError(t, records.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.zone}}))
+	require.NoError(t, live.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.zone}}))
 	require.NoError(t, project.Create(f.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "proj-" + suffix}}))
 	require.NoError(t, project.Create(f.ctx, &networkingv1alpha1.ConnectorClass{
 		ObjectMeta: metav1.ObjectMeta{Name: f.class},
@@ -126,7 +126,7 @@ func releaseTestKey(seed byte) (string, ed25519.PrivateKey) {
 	return hex.EncodeToString(priv.Public().(ed25519.PublicKey)), priv
 }
 
-func (f *irohRelease) unboundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
+func (f *irohReleaseFixture) unboundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
 	id, _ := releaseTestKey(seed)
 	return &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{
 		Id:        id,
@@ -135,7 +135,7 @@ func (f *irohRelease) unboundKey(seed byte) *networkingv1alpha1.ConnectorConnect
 	}
 }
 
-func (f *irohRelease) boundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
+func (f *irohReleaseFixture) boundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
 	publicKey := f.unboundKey(seed)
 	_, priv := releaseTestKey(seed)
 	publicKey.Binding = &networkingv1alpha1.ConnectorKeyBinding{
@@ -144,7 +144,7 @@ func (f *irohRelease) boundKey(seed byte) *networkingv1alpha1.ConnectorConnectio
 	return publicKey
 }
 
-func (f *irohRelease) setOf(seed byte) string {
+func (f *irohReleaseFixture) setOf(seed byte) string {
 	f.t.Helper()
 	id, _ := releaseTestKey(seed)
 	z32, err := iroh.EndpointHexToZ32(id)
@@ -152,7 +152,7 @@ func (f *irohRelease) setOf(seed byte) string {
 	return irohDNSRecordSetName(z32)
 }
 
-func (f *irohRelease) report(publicKey *networkingv1alpha1.ConnectorConnectionDetailsPublicKey) {
+func (f *irohReleaseFixture) report(publicKey *networkingv1alpha1.ConnectorConnectionDetailsPublicKey) {
 	f.t.Helper()
 	var c networkingv1alpha1.Connector
 	require.NoError(f.t, f.project.Get(f.ctx, f.connector, &c))
@@ -166,11 +166,11 @@ func (f *irohRelease) report(publicKey *networkingv1alpha1.ConnectorConnectionDe
 	require.NoError(f.t, f.project.Status().Update(f.ctx, &c))
 }
 
-func (f *irohRelease) request() mcreconcile.Request {
+func (f *irohReleaseFixture) request() mcreconcile.Request {
 	return mcreconcile.Request{ClusterName: releaseProject, Request: ctrl.Request{NamespacedName: f.connector}}
 }
 
-func (f *irohRelease) versions(reader client.Reader) ([]string, error) {
+func (f *irohReleaseFixture) versions(reader client.Reader) ([]string, error) {
 	var list dnsv1alpha1.DNSRecordSetList
 	if err := reader.List(f.ctx, &list, client.InNamespace(f.zone)); err != nil {
 		return nil, err
@@ -183,10 +183,10 @@ func (f *irohRelease) versions(reader client.Reader) ([]string, error) {
 	return versions, nil
 }
 
-func (f *irohRelease) settle() {
+func (f *irohReleaseFixture) settle() {
 	f.t.Helper()
 	require.Eventually(f.t, func() bool {
-		live, err := f.versions(f.records)
+		live, err := f.versions(f.live)
 		if err != nil {
 			return false
 		}
@@ -195,23 +195,23 @@ func (f *irohRelease) settle() {
 	}, heardWithin, 50*time.Millisecond, "the downstream cache shows the record sets of the API server")
 }
 
-func (f *irohRelease) tryReconcile() (ctrl.Result, error) {
+func (f *irohReleaseFixture) tryReconcile() (ctrl.Result, error) {
 	f.t.Helper()
 	f.settle()
 	return f.r.Reconcile(f.ctx, f.request())
 }
 
-func (f *irohRelease) reconcile() {
+func (f *irohReleaseFixture) reconcile() {
 	f.t.Helper()
 	result, err := f.tryReconcile()
 	require.NoError(f.t, err)
 	require.Zero(f.t, result, "the reconcile finishes")
 }
 
-func (f *irohRelease) claimed() []string {
+func (f *irohReleaseFixture) claimed() []string {
 	f.t.Helper()
 	var list dnsv1alpha1.DNSRecordSetList
-	require.NoError(f.t, f.records.List(f.ctx, &list,
+	require.NoError(f.t, f.live.List(f.ctx, &list,
 		client.InNamespace(f.zone),
 		client.MatchingLabels{irohDNSClaimedByUIDLabel: f.uid}))
 	names := make([]string, 0, len(list.Items))
@@ -222,7 +222,7 @@ func (f *irohRelease) claimed() []string {
 	return names
 }
 
-func (f *irohRelease) createSet(name string, labels map[string]string) client.ObjectKey {
+func (f *irohReleaseFixture) createSet(name string, labels map[string]string) client.ObjectKey {
 	f.t.Helper()
 	drs := &dnsv1alpha1.DNSRecordSet{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: f.zone, Labels: labels},
@@ -232,11 +232,11 @@ func (f *irohRelease) createSet(name string, labels map[string]string) client.Ob
 			Records:    []dnsv1alpha1.RecordEntry{{Name: "_iroh." + name, TXT: &dnsv1alpha1.TXTRecordSpec{Content: "relay=" + testRelayURL}}},
 		},
 	}
-	require.NoError(f.t, f.records.Create(f.ctx, drs))
+	require.NoError(f.t, f.live.Create(f.ctx, drs))
 	return client.ObjectKeyFromObject(drs)
 }
 
-func (f *irohRelease) claimLabels(uid, connectorName string) map[string]string {
+func (f *irohReleaseFixture) claimLabels(uid, connectorName string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
 		irohDNSClaimedByUIDLabel:       uid,
@@ -246,14 +246,14 @@ func (f *irohRelease) claimLabels(uid, connectorName string) map[string]string {
 	}
 }
 
-func (f *irohRelease) foreignSet() client.ObjectKey {
+func (f *irohReleaseFixture) foreignSet() client.ObjectKey {
 	f.t.Helper()
 	return f.createSet("iroh-of-another-connector", f.claimLabels(holderUID, "another"))
 }
 
-func (f *irohRelease) exists(key client.ObjectKey) bool {
+func (f *irohReleaseFixture) exists(key client.ObjectKey) bool {
 	f.t.Helper()
-	err := f.records.Get(f.ctx, key, &dnsv1alpha1.DNSRecordSet{})
+	err := f.live.Get(f.ctx, key, &dnsv1alpha1.DNSRecordSet{})
 	require.NoError(f.t, client.IgnoreNotFound(err))
 	return err == nil
 }
@@ -261,7 +261,7 @@ func (f *irohRelease) exists(key client.ObjectKey) bool {
 func TestIrohDNSRelease_AKeyChangeReleasesTheSetOfTheOldKey(t *testing.T) {
 	for _, mode := range []connectorbinding.Mode{connectorbinding.Observe, connectorbinding.Enforce} {
 		t.Run(string(mode), func(t *testing.T) {
-			f := newIrohRelease(t, mode)
+			f := newIrohReleaseFixture(t, mode)
 			foreign := f.foreignSet()
 
 			f.report(f.boundKey(2))
@@ -273,12 +273,12 @@ func TestIrohDNSRelease_AKeyChangeReleasesTheSetOfTheOldKey(t *testing.T) {
 	}
 }
 
-func (f *irohRelease) deleteConnector() {
+func (f *irohReleaseFixture) deleteConnector() {
 	f.t.Helper()
 	require.NoError(f.t, f.project.Delete(f.ctx, &networkingv1alpha1.Connector{ObjectMeta: metav1.ObjectMeta{Name: f.connector.Name, Namespace: f.connector.Namespace}}))
 }
 
-func (f *irohRelease) gone() bool {
+func (f *irohReleaseFixture) gone() bool {
 	f.t.Helper()
 	err := f.project.Get(f.ctx, f.connector, &networkingv1alpha1.Connector{})
 	require.NoError(f.t, client.IgnoreNotFound(err))
@@ -286,12 +286,12 @@ func (f *irohRelease) gone() bool {
 }
 
 func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T) {
-	for name, change := range map[string]func(*irohRelease){
-		"after a key change": func(f *irohRelease) { f.report(f.boundKey(2)) },
-		"with no key":        func(f *irohRelease) { f.report(nil) },
+	for name, change := range map[string]func(*irohReleaseFixture){
+		"after a key change": func(f *irohReleaseFixture) { f.report(f.boundKey(2)) },
+		"with no key":        func(f *irohReleaseFixture) { f.report(nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			foreign := f.foreignSet()
 			change(f)
 
@@ -306,9 +306,9 @@ func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T
 }
 
 func TestIrohDNSRelease_ADeletionReadsTheSetsFromTheAPIServer(t *testing.T) {
-	f := newIrohRelease(t, connectorbinding.Observe)
+	f := newIrohReleaseFixture(t, connectorbinding.Observe)
 	foreign := f.foreignSet()
-	f.r.Downstream = &planeCluster{scheme: f.scheme, client: staleCacheClient(f.records), reader: f.records}
+	f.r.Downstream = &planeCluster{scheme: f.scheme, client: staleCacheClient(f.live), reader: f.live}
 
 	f.deleteConnector()
 	f.reconcile()
@@ -318,7 +318,7 @@ func TestIrohDNSRelease_ADeletionReadsTheSetsFromTheAPIServer(t *testing.T) {
 	assert.True(t, f.gone())
 }
 
-func (f *irohRelease) stopIrohRoute() {
+func (f *irohReleaseFixture) stopIrohRoute() {
 	f.t.Helper()
 	var class networkingv1alpha1.ConnectorClass
 	require.NoError(f.t, f.project.Get(f.ctx, client.ObjectKey{Name: f.class}, &class))
@@ -329,17 +329,17 @@ func (f *irohRelease) stopIrohRoute() {
 func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mode   connectorbinding.Mode
-		change func(*irohRelease)
+		change func(*irohReleaseFixture)
 	}{
-		"its class stops the iroh route after a key change": {connectorbinding.Observe, func(f *irohRelease) {
+		"its class stops the iroh route after a key change": {connectorbinding.Observe, func(f *irohReleaseFixture) {
 			f.report(f.boundKey(2))
 			f.stopIrohRoute()
 		}},
-		"its new key has no binding in enforce mode": {connectorbinding.Enforce, func(f *irohRelease) { f.report(f.unboundKey(2)) }},
-		"it has no key": {connectorbinding.Observe, func(f *irohRelease) { f.report(nil) }},
+		"its new key has no binding in enforce mode": {connectorbinding.Enforce, func(f *irohReleaseFixture) { f.report(f.unboundKey(2)) }},
+		"it has no key": {connectorbinding.Observe, func(f *irohReleaseFixture) { f.report(nil) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, tc.mode)
+			f := newIrohReleaseFixture(t, tc.mode)
 			foreign := f.foreignSet()
 			tc.change(f)
 
@@ -351,12 +351,12 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 	}
 }
 
-func (f *irohRelease) intercept(funcs interceptor.Funcs) {
-	f.r.Downstream = &fakeCluster{Cluster: f.downstream, cl: interceptor.NewClient(f.cached, funcs), reader: interceptor.NewClient(f.records, funcs)}
+func (f *irohReleaseFixture) intercept(funcs interceptor.Funcs) {
+	f.r.Downstream = &fakeCluster{Cluster: f.downstream, cl: interceptor.NewClient(f.cached, funcs), reader: interceptor.NewClient(f.live, funcs)}
 }
 
 func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
-	f := newIrohRelease(t, connectorbinding.Observe)
+	f := newIrohReleaseFixture(t, connectorbinding.Observe)
 	f.report(f.boundKey(2))
 	refused := errors.New("create refused")
 	f.intercept(interceptor.Funcs{
@@ -386,7 +386,7 @@ func acceptSet(ctx context.Context, c client.WithWatch, drs *dnsv1alpha1.DNSReco
 	return c.Status().Update(ctx, drs)
 }
 
-func (f *irohRelease) writeBeforeTheFirstDelete(write setWrite) {
+func (f *irohReleaseFixture) writeBeforeTheFirstDelete(write setWrite) {
 	written := false
 	f.intercept(interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -411,7 +411,7 @@ func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
 	} {
 		for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
 			t.Run(race+" "+at, func(t *testing.T) {
-				f := newIrohRelease(t, connectorbinding.Observe)
+				f := newIrohReleaseFixture(t, connectorbinding.Observe)
 				old := client.ObjectKey{Namespace: f.zone, Name: f.setOf(1)}
 				f.report(f.boundKey(2))
 				if deleted {
@@ -442,7 +442,7 @@ func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
 func TestIrohDNSRelease_AFailedDeleteKeepsTheSet(t *testing.T) {
 	for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
 		t.Run(at, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			f.report(f.boundKey(2))
 			if deleted {
 				f.deleteConnector()
@@ -464,16 +464,16 @@ func TestIrohDNSRelease_AFailedDeleteKeepsTheSet(t *testing.T) {
 
 type releaseCase struct {
 	deleted bool
-	want    func(*irohRelease) []string
+	want    func(*irohReleaseFixture) []string
 }
 
 func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
 	for name, tc := range map[string]releaseCase{
-		"at a key change":                  {false, func(f *irohRelease) []string { return []string{f.setOf(2)} }},
-		"at a deletion after a key change": {true, func(*irohRelease) []string { return []string{} }},
+		"at a key change":                  {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(2)} }},
+		"at a deletion after a key change": {true, func(*irohReleaseFixture) []string { return []string{} }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			f.report(f.boundKey(2))
 			if tc.deleted {
 				f.deleteConnector()
@@ -494,12 +494,12 @@ func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
 }
 
 func TestIrohDNSRelease_AnUnlabelledSetStays(t *testing.T) {
-	for name, change := range map[string]func(*irohRelease){
-		"at a key change": func(f *irohRelease) { f.report(f.boundKey(2)) },
-		"at a deletion":   func(f *irohRelease) { f.deleteConnector() },
+	for name, change := range map[string]func(*irohReleaseFixture){
+		"at a key change": func(f *irohReleaseFixture) { f.report(f.boundKey(2)) },
+		"at a deletion":   func(f *irohReleaseFixture) { f.deleteConnector() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			unlabelled := f.createSet("unlabelled", nil)
 			change(f)
 
@@ -512,11 +512,11 @@ func TestIrohDNSRelease_AnUnlabelledSetStays(t *testing.T) {
 
 func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
 	for name, tc := range map[string]releaseCase{
-		"while it publishes": {false, func(f *irohRelease) []string { return []string{f.setOf(1)} }},
-		"at its deletion":    {true, func(*irohRelease) []string { return []string{} }},
+		"while it publishes": {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(1)} }},
+		"at its deletion":    {true, func(*irohReleaseFixture) []string { return []string{} }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			f.createSet(f.setOf(3), f.claimLabels(f.uid, f.connector.Name))
 			f.createSet(f.setOf(4), f.claimLabels(f.uid, f.connector.Name))
 			if tc.deleted {
@@ -533,11 +533,11 @@ func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
 
 func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
 	for name, tc := range map[string]releaseCase{
-		"at a key change":                  {false, func(f *irohRelease) []string { return []string{f.setOf(1), f.setOf(2)} }},
-		"at a deletion after a key change": {true, func(f *irohRelease) []string { return []string{f.setOf(1)} }},
+		"at a key change":                  {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(1), f.setOf(2)} }},
+		"at a deletion after a key change": {true, func(f *irohReleaseFixture) []string { return []string{f.setOf(1)} }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newIrohRelease(t, connectorbinding.Observe)
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			foreign := f.foreignSet()
 			f.report(f.boundKey(2))
 			if tc.deleted {

@@ -50,8 +50,18 @@ func bindingTestKey(t *testing.T) (string, ed25519.PrivateKey) {
 	t.Helper()
 	seed, err := hex.DecodeString(bindingTestSeedHex)
 	require.NoError(t, err)
+	return endpointTestKey(seed)
+}
+
+func endpointTestKey(seed []byte) (string, ed25519.PrivateKey) {
 	priv := ed25519.NewKeyFromSeed(seed)
 	return hex.EncodeToString(priv.Public().(ed25519.PublicKey)), priv
+}
+
+func signedKeyBinding(priv ed25519.PrivateKey, uid, endpointID string) *networkingv1alpha1.ConnectorKeyBinding {
+	return &networkingv1alpha1.ConnectorKeyBinding{
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, connectorbinding.Message(uid, endpointID))),
+	}
 }
 
 func newIrohBindingFixture(t *testing.T, mode connectorbinding.Mode, signedUID string, holder map[string]string) *irohBindingFixture {
@@ -64,9 +74,7 @@ func newIrohBindingFixture(t *testing.T, mode connectorbinding.Mode, signedUID s
 	id, priv := bindingTestKey(t)
 	pk := &networkingv1alpha1.ConnectorConnectionDetailsPublicKey{Id: id, HomeRelay: testRelayURL}
 	if signedUID != "" {
-		pk.Binding = &networkingv1alpha1.ConnectorKeyBinding{
-			Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, connectorbinding.Message(signedUID, id))),
-		}
+		pk.Binding = signedKeyBinding(priv, signedUID, id)
 	}
 	connector := newConnector(pk)
 	connector.Finalizers = []string{irohDNSFinalizer}

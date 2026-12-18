@@ -5,8 +5,6 @@ package controller
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"slices"
 	"testing"
@@ -19,6 +17,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -127,8 +126,7 @@ func newIrohReleaseFixture(t *testing.T, mode connectorbinding.Mode) *irohReleas
 }
 
 func releaseTestKey(seed byte) (string, ed25519.PrivateKey) {
-	priv := ed25519.NewKeyFromSeed(slices.Repeat([]byte{seed}, ed25519.SeedSize))
-	return hex.EncodeToString(priv.Public().(ed25519.PublicKey)), priv
+	return endpointTestKey(slices.Repeat([]byte{seed}, ed25519.SeedSize))
 }
 
 func (f *irohReleaseFixture) unboundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
@@ -143,9 +141,7 @@ func (f *irohReleaseFixture) unboundKey(seed byte) *networkingv1alpha1.Connector
 func (f *irohReleaseFixture) boundKey(seed byte) *networkingv1alpha1.ConnectorConnectionDetailsPublicKey {
 	publicKey := f.unboundKey(seed)
 	_, priv := releaseTestKey(seed)
-	publicKey.Binding = &networkingv1alpha1.ConnectorKeyBinding{
-		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, connectorbinding.Message(f.uid, publicKey.Id))),
-	}
+	publicKey.Binding = signedKeyBinding(priv, f.uid, publicKey.Id)
 	return publicKey
 }
 
@@ -242,13 +238,9 @@ func (f *irohReleaseFixture) createSet(name string, labels map[string]string) cl
 }
 
 func (f *irohReleaseFixture) claimLabels(uid, connectorName string) map[string]string {
-	return map[string]string{
-		"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
-		irohDNSClaimedByUIDLabel:       uid,
-		irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(releaseProject),
-		irohDNSConnectorNamespaceLabel: f.connector.Namespace,
-		irohDNSConnectorNameLabel:      connectorName,
-	}
+	return irohDNSClaimLabels(releaseProject, &networkingv1alpha1.Connector{
+		ObjectMeta: metav1.ObjectMeta{Name: connectorName, Namespace: f.connector.Namespace, UID: types.UID(uid)},
+	})
 }
 
 func (f *irohReleaseFixture) foreignSet() client.ObjectKey {

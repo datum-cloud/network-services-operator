@@ -419,13 +419,7 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      irohDNSRecordSetName(z32),
 			Namespace: cfg.DNSZoneRef.Namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
-				irohDNSClaimedByUIDLabel:       string(connector.UID),
-				irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(clusterName),
-				irohDNSConnectorNamespaceLabel: connector.Namespace,
-				irohDNSConnectorNameLabel:      connector.Name,
-			},
+			Labels:    irohDNSClaimLabels(clusterName, connector),
 		},
 		Spec: dnsv1alpha1.DNSRecordSetSpec{
 			DNSZoneRef: corev1.LocalObjectReference{Name: cfg.DNSZoneRef.Name},
@@ -434,6 +428,16 @@ func (r *IrohDNSReconciler) buildDesiredRecordSet(clusterName string, connector 
 		},
 	}
 	return drs, true, nil
+}
+
+func irohDNSClaimLabels(clusterName string, connector *networkingv1alpha1.Connector) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/managed-by": irohDNSManagedByLabelValue,
+		irohDNSClaimedByUIDLabel:       string(connector.UID),
+		irohDNSConnectorClusterLabel:   encodeIrohClusterLabel(clusterName),
+		irohDNSConnectorNamespaceLabel: connector.Namespace,
+		irohDNSConnectorNameLabel:      connector.Name,
+	}
 }
 
 func publicIrohAddresses(addrs []networkingv1alpha1.PublicKeyConnectorAddress) []networkingv1alpha1.PublicKeyConnectorAddress {

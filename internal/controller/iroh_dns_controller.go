@@ -113,7 +113,12 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.reconcileConnector(ctx, cl, req)
+	result, err := r.reconcileConnector(ctx, cl, req)
+	if apierrors.IsConflict(err) {
+		logger.Info("resource changed while reconciling; requeueing", "error", err.Error())
+		return ctrl.Result{RequeueAfter: conflictRequeueInterval}, nil
+	}
+	return result, err
 }
 
 func (r *IrohDNSReconciler) reconcileConnector(ctx context.Context, cl cluster.Cluster, req mcreconcile.Request) (ctrl.Result, error) {

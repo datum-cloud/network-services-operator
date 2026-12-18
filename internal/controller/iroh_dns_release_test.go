@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -194,16 +195,17 @@ func (f *irohRelease) settle() {
 	}, heardWithin, 50*time.Millisecond, "the downstream cache shows the record sets of the API server")
 }
 
-func (f *irohRelease) tryReconcile() error {
+func (f *irohRelease) tryReconcile() (ctrl.Result, error) {
 	f.t.Helper()
 	f.settle()
-	_, err := f.r.Reconcile(f.ctx, f.request())
-	return err
+	return f.r.Reconcile(f.ctx, f.request())
 }
 
 func (f *irohRelease) reconcile() {
 	f.t.Helper()
-	require.NoError(f.t, f.tryReconcile())
+	result, err := f.tryReconcile()
+	require.NoError(f.t, err)
+	require.Zero(f.t, result, "the reconcile finishes")
 }
 
 func (f *irohRelease) claimed() []string {
@@ -361,7 +363,7 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return refused },
 	})
 
-	err := f.tryReconcile()
+	_, err := f.tryReconcile()
 
 	require.ErrorIs(t, err, refused)
 	assert.Equal(t, []string{f.setOf(1)}, f.claimed(), "the old set stays while the new one cannot be written")
@@ -372,33 +374,92 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 	assert.Equal(t, []string{f.setOf(2)}, f.claimed(), "the old set goes once the new one is written")
 }
 
-func TestIrohDNSRelease_ASetChangedSinceTheListStays(t *testing.T) {
-	f := newIrohRelease(t, connectorbinding.Observe)
-	old := client.ObjectKey{Namespace: f.zone, Name: f.setOf(1)}
-	f.report(f.boundKey(2))
-	raced := false
+type setWrite func(context.Context, client.WithWatch, *dnsv1alpha1.DNSRecordSet) error
+
+func takeOverSet(ctx context.Context, c client.WithWatch, drs *dnsv1alpha1.DNSRecordSet) error {
+	drs.Labels[irohDNSClaimedByUIDLabel] = holderUID
+	return c.Update(ctx, drs)
+}
+
+func acceptSet(ctx context.Context, c client.WithWatch, drs *dnsv1alpha1.DNSRecordSet) error {
+	apimeta.SetStatusCondition(&drs.Status.Conditions, metav1.Condition{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted"})
+	return c.Status().Update(ctx, drs)
+}
+
+func (f *irohRelease) writeBeforeTheFirstDelete(write setWrite) {
+	written := false
 	f.intercept(interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if !raced {
-				raced = true
+			if !written {
+				written = true
 				var drs dnsv1alpha1.DNSRecordSet
-				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), &drs))
-				drs.Labels[irohDNSClaimedByUIDLabel] = holderUID
-				require.NoError(t, c.Update(ctx, &drs))
+				require.NoError(f.t, c.Get(ctx, client.ObjectKeyFromObject(obj), &drs))
+				require.NoError(f.t, write(ctx, c, &drs))
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
 	})
+}
 
-	err := f.tryReconcile()
+func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
+	for race, tc := range map[string]struct {
+		write    setWrite
+		oldStays bool
+	}{
+		"another Connector takes the set":  {takeOverSet, true},
+		"the DNS operator accepts the set": {acceptSet, false},
+	} {
+		for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
+			t.Run(race+" "+at, func(t *testing.T) {
+				f := newIrohRelease(t, connectorbinding.Observe)
+				old := client.ObjectKey{Namespace: f.zone, Name: f.setOf(1)}
+				f.report(f.boundKey(2))
+				if deleted {
+					f.deleteConnector()
+				}
+				f.writeBeforeTheFirstDelete(tc.write)
 
-	require.True(t, raced, "the release deletes the set of the old key")
-	assert.True(t, apierrors.IsConflict(err), "the delete must answer Conflict: %v", err)
-	f.reconcile()
-	assert.Equal(t, []string{f.setOf(2)}, f.claimed())
-	var drs dnsv1alpha1.DNSRecordSet
-	require.NoError(t, f.records.Get(f.ctx, old, &drs), "a set another Connector took over must stay")
-	assert.Equal(t, holderUID, drs.Labels[irohDNSClaimedByUIDLabel])
+				result, err := f.tryReconcile()
+
+				require.NoError(t, err, "a lost race is no reconcile error")
+				assert.Equal(t, ctrl.Result{RequeueAfter: conflictRequeueInterval}, result)
+				assert.False(t, f.gone(), "the finalizer stays after a lost race")
+
+				f.reconcile()
+
+				want := []string{f.setOf(2)}
+				if deleted {
+					want = []string{}
+				}
+				assert.Equal(t, want, f.claimed())
+				assert.Equal(t, deleted, f.gone())
+				assert.Equal(t, tc.oldStays, f.exists(old))
+			})
+		}
+	}
+}
+
+func TestIrohDNSRelease_AFailedDeleteKeepsTheSet(t *testing.T) {
+	for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
+		t.Run(at, func(t *testing.T) {
+			f := newIrohRelease(t, connectorbinding.Observe)
+			f.report(f.boundKey(2))
+			if deleted {
+				f.deleteConnector()
+			}
+			timedOut := apierrors.NewTimeoutError("request did not complete within requested timeout - context deadline exceeded", 0)
+			f.intercept(interceptor.Funcs{
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return timedOut },
+			})
+
+			result, err := f.tryReconcile()
+
+			require.ErrorIs(t, err, timedOut)
+			assert.Zero(t, result)
+			assert.Contains(t, f.claimed(), f.setOf(1), "the set stays while it cannot be deleted")
+			assert.False(t, f.gone(), "the finalizer stays while a set cannot be deleted")
+		})
+	}
 }
 
 type releaseCase struct {
@@ -492,7 +553,7 @@ func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
 				},
 			})
 
-			err := f.tryReconcile()
+			_, err := f.tryReconcile()
 
 			require.ErrorIs(t, err, refused)
 			assert.ElementsMatch(t, tc.want(f), f.claimed())

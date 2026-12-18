@@ -113,7 +113,10 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	return r.reconcileConnector(ctx, cl, req)
+}
 
+func (r *IrohDNSReconciler) reconcileConnector(ctx context.Context, cl cluster.Cluster, req mcreconcile.Request) (ctrl.Result, error) {
 	var connector networkingv1alpha1.Connector
 	if err := cl.GetClient().Get(ctx, req.NamespacedName, &connector); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -141,26 +144,29 @@ func (r *IrohDNSReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		}
 		return ctrl.Result{}, nil
 	}
+	return ctrl.Result{}, r.publish(ctx, cl, string(req.ClusterName), &connector)
+}
 
+func (r *IrohDNSReconciler) publish(ctx context.Context, cl cluster.Cluster, clusterName string, connector *networkingv1alpha1.Connector) error {
 	verdict := connectorbinding.VerifyStatus(string(connector.UID), &connector.Status)
 	if r.Config.Connector.KeyBinding.Enforcing() && verdict != connectorbinding.Verified {
-		return ctrl.Result{}, r.unpublish(ctx, cl, &connector, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
+		return r.unpublish(ctx, cl, connector, connectorReasonIrohKeyUnbound, irohKeyUnboundMessage)
 	}
 
-	desired, ok, err := r.buildDesiredRecordSet(string(req.ClusterName), &connector)
+	desired, ok, err := r.buildDesiredRecordSet(clusterName, connector)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if !ok {
-		reason, message := irohUnpublishedReason(&connector)
-		return ctrl.Result{}, r.unpublish(ctx, cl, &connector, reason, message)
+		reason, message := irohUnpublishedReason(connector)
+		return r.unpublish(ctx, cl, connector, reason, message)
 	}
 
 	desired.Labels[irohDNSKeyBindingLabel] = string(verdict)
-	if err := r.applyClaim(ctx, cl, &connector, desired); err != nil {
-		return ctrl.Result{}, err
+	if err := r.applyClaim(ctx, cl, connector, desired); err != nil {
+		return err
 	}
-	return ctrl.Result{}, r.releaseCachedClaims(ctx, &connector, desired.Name)
+	return r.releaseCachedClaims(ctx, connector, desired.Name)
 }
 
 func (r *IrohDNSReconciler) unpublish(ctx context.Context, cl cluster.Cluster, connector *networkingv1alpha1.Connector, reason, message string) error {

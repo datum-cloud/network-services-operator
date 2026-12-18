@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -54,32 +55,39 @@ func (r *PolicyTargetOwnerReconciler) Reconcile(ctx context.Context, req Namespa
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	c := cl.GetClient()
+	err = setPolicyOwners(ctx, cl.GetClient(), req.Namespace)
+	if apierrors.IsConflict(err) {
+		logger.Info("resource changed while reconciling; requeueing", "error", err.Error())
+		return ctrl.Result{RequeueAfter: conflictRequeueInterval}, nil
+	}
+	return ctrl.Result{}, err
+}
 
-	var namespace corev1.Namespace
-	if err := c.Get(ctx, client.ObjectKey{Name: req.Namespace}, &namespace); client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get namespace: %w", err)
+func setPolicyOwners(ctx context.Context, c client.Client, namespace string) error {
+	var ns corev1.Namespace
+	if err := c.Get(ctx, client.ObjectKey{Name: namespace}, &ns); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to get namespace: %w", err)
 	}
-	if _, ok := namespace.Labels[downstreamclient.UpstreamOwnerNamespaceLabel]; ok {
-		return ctrl.Result{}, nil
+	if _, ok := ns.Labels[downstreamclient.UpstreamOwnerNamespaceLabel]; ok {
+		return nil
 	}
 
-	targets, err := livePolicyTargets(ctx, c, req.Namespace)
+	targets, err := livePolicyTargets(ctx, c, namespace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
-	if err := ownTrafficProtectionPolicies(ctx, c, req.Namespace, targets); err != nil {
-		return ctrl.Result{}, err
+	if err := ownTrafficProtectionPolicies(ctx, c, namespace, targets); err != nil {
+		return err
 	}
-	securityPolicies, err := liveSecurityPolicies(ctx, c, req.Namespace)
+	securityPolicies, err := liveSecurityPolicies(ctx, c, namespace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if err := ownSecurityPolicies(ctx, c, securityPolicies, targets); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	return ctrl.Result{}, ownBasicAuthSecrets(ctx, c, req.Namespace, securityPolicies)
+	return ownBasicAuthSecrets(ctx, c, namespace, securityPolicies)
 }
 
 func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespace string, targets map[policyTargetKey]types.UID) error {

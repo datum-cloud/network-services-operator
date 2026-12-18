@@ -368,6 +368,24 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 	assert.Equal(t, []string{f.setOf(2)}, f.claimed(), "the old set goes once the new one is written")
 }
 
+type releaseCase struct {
+	deleted bool
+	want    func(*irohReleaseFixture) []string
+}
+
+var afterAKeyChange = map[string]releaseCase{
+	"at a key change":                  {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(2)} }},
+	"at a deletion after a key change": {true, func(*irohReleaseFixture) []string { return []string{} }},
+}
+
+func (f *irohReleaseFixture) changeKey(at releaseCase) {
+	f.t.Helper()
+	f.report(f.boundKey(2))
+	if at.deleted {
+		f.deleteConnector()
+	}
+}
+
 type setWrite func(context.Context, client.WithWatch, *dnsv1alpha1.DNSRecordSet) error
 
 func takeOverSet(ctx context.Context, c client.WithWatch, drs *dnsv1alpha1.DNSRecordSet) error {
@@ -403,14 +421,11 @@ func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
 		"another Connector takes the set":  {takeOverSet, true},
 		"the DNS operator accepts the set": {acceptSet, false},
 	} {
-		for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
-			t.Run(race+" "+at, func(t *testing.T) {
+		for name, at := range afterAKeyChange {
+			t.Run(race+" "+name, func(t *testing.T) {
 				f := newIrohReleaseFixture(t, connectorbinding.Observe)
 				old := client.ObjectKey{Namespace: f.zone, Name: f.setOf(1)}
-				f.report(f.boundKey(2))
-				if deleted {
-					f.deleteConnector()
-				}
+				f.changeKey(at)
 				f.writeBeforeTheFirstDelete(tc.write)
 
 				result, err := f.tryReconcile()
@@ -421,12 +436,8 @@ func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
 
 				f.reconcile()
 
-				want := []string{f.setOf(2)}
-				if deleted {
-					want = []string{}
-				}
-				assert.Equal(t, want, f.claimed())
-				assert.Equal(t, deleted, f.gone())
+				assert.Equal(t, at.want(f), f.claimed())
+				assert.Equal(t, at.deleted, f.gone())
 				assert.Equal(t, tc.oldStays, f.exists(old))
 			})
 		}
@@ -434,13 +445,10 @@ func TestIrohDNSRelease_ADeleteThatLosesARaceRequeues(t *testing.T) {
 }
 
 func TestIrohDNSRelease_AFailedDeleteKeepsTheSet(t *testing.T) {
-	for at, deleted := range map[string]bool{"at a key change": false, "at a deletion after a key change": true} {
-		t.Run(at, func(t *testing.T) {
+	for name, at := range afterAKeyChange {
+		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, connectorbinding.Observe)
-			f.report(f.boundKey(2))
-			if deleted {
-				f.deleteConnector()
-			}
+			f.changeKey(at)
 			timedOut := apierrors.NewTimeoutError("request did not complete within requested timeout - context deadline exceeded", 0)
 			f.intercept(interceptor.Funcs{
 				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return timedOut },
@@ -456,22 +464,11 @@ func TestIrohDNSRelease_AFailedDeleteKeepsTheSet(t *testing.T) {
 	}
 }
 
-type releaseCase struct {
-	deleted bool
-	want    func(*irohReleaseFixture) []string
-}
-
 func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
-	for name, tc := range map[string]releaseCase{
-		"at a key change":                  {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(2)} }},
-		"at a deletion after a key change": {true, func(*irohReleaseFixture) []string { return []string{} }},
-	} {
+	for name, at := range afterAKeyChange {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, connectorbinding.Observe)
-			f.report(f.boundKey(2))
-			if tc.deleted {
-				f.deleteConnector()
-			}
+			f.changeKey(at)
 			f.intercept(interceptor.Funcs{
 				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 					require.NoError(t, c.Delete(ctx, obj))
@@ -481,8 +478,8 @@ func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
 
 			f.reconcile()
 
-			assert.Equal(t, tc.want(f), f.claimed())
-			assert.Equal(t, tc.deleted, f.gone())
+			assert.Equal(t, at.want(f), f.claimed())
+			assert.Equal(t, at.deleted, f.gone())
 		})
 	}
 }
@@ -526,17 +523,11 @@ func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
 }
 
 func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
-	for name, tc := range map[string]releaseCase{
-		"at a key change":                  {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(1), f.setOf(2)} }},
-		"at a deletion after a key change": {true, func(f *irohReleaseFixture) []string { return []string{f.setOf(1)} }},
-	} {
+	for name, at := range afterAKeyChange {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, connectorbinding.Observe)
 			foreign := f.foreignSet()
-			f.report(f.boundKey(2))
-			if tc.deleted {
-				f.deleteConnector()
-			}
+			f.changeKey(at)
 			refused := errors.New("list refused")
 			f.intercept(interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -550,7 +541,7 @@ func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
 			_, err := f.tryReconcile()
 
 			require.ErrorIs(t, err, refused)
-			assert.ElementsMatch(t, tc.want(f), f.claimed())
+			assert.ElementsMatch(t, append(at.want(f), f.setOf(1)), f.claimed())
 			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
 			assert.False(t, f.gone(), "the finalizer must stay while the record sets cannot be listed")
 		})

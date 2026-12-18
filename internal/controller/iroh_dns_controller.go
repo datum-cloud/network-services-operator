@@ -276,7 +276,7 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 	if !controllerutil.ContainsFinalizer(connector, irohDNSFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.releaseClaims(ctx, r.Downstream.GetAPIReader(), client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)}, ""); err != nil {
+	if err := r.releaseLiveClaims(ctx, connector); err != nil {
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(connector, irohDNSFinalizer)
@@ -288,6 +288,10 @@ func (r *IrohDNSReconciler) handleDeletion(ctx context.Context, cl cluster.Clust
 
 func (r *IrohDNSReconciler) releaseCachedClaims(ctx context.Context, connector *networkingv1alpha1.Connector, keep string) error {
 	return r.releaseClaims(ctx, r.Downstream.GetClient(), client.MatchingFields{irohDNSClaimedByUIDIndex: string(connector.UID)}, keep)
+}
+
+func (r *IrohDNSReconciler) releaseLiveClaims(ctx context.Context, connector *networkingv1alpha1.Connector) error {
+	return r.releaseClaims(ctx, r.Downstream.GetAPIReader(), client.MatchingLabels{irohDNSClaimedByUIDLabel: string(connector.UID)}, "")
 }
 
 func (r *IrohDNSReconciler) releaseClaims(ctx context.Context, reader client.Reader, claimedBy client.ListOption, keep string) error {

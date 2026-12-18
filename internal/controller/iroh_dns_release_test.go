@@ -171,17 +171,21 @@ func (f *irohReleaseFixture) request() mcreconcile.Request {
 	return mcreconcile.Request{ClusterName: releaseProject, Request: ctrl.Request{NamespacedName: f.connector}}
 }
 
-func (f *irohReleaseFixture) versions(reader client.Reader) ([]string, error) {
+func (f *irohReleaseFixture) listSets(reader client.Reader, describe func(*dnsv1alpha1.DNSRecordSet) string, opts ...client.ListOption) ([]string, error) {
 	var list dnsv1alpha1.DNSRecordSetList
-	if err := reader.List(f.ctx, &list, client.InNamespace(f.zone)); err != nil {
+	if err := reader.List(f.ctx, &list, append([]client.ListOption{client.InNamespace(f.zone)}, opts...)...); err != nil {
 		return nil, err
 	}
-	versions := make([]string, 0, len(list.Items))
-	for _, drs := range list.Items {
-		versions = append(versions, drs.Name+"@"+drs.ResourceVersion)
+	described := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		described = append(described, describe(&list.Items[i]))
 	}
-	slices.Sort(versions)
-	return versions, nil
+	slices.Sort(described)
+	return described, nil
+}
+
+func (f *irohReleaseFixture) versions(reader client.Reader) ([]string, error) {
+	return f.listSets(reader, func(drs *dnsv1alpha1.DNSRecordSet) string { return drs.Name + "@" + drs.ResourceVersion })
 }
 
 func (f *irohReleaseFixture) settle() {
@@ -211,15 +215,8 @@ func (f *irohReleaseFixture) reconcile() {
 
 func (f *irohReleaseFixture) claimed() []string {
 	f.t.Helper()
-	var list dnsv1alpha1.DNSRecordSetList
-	require.NoError(f.t, f.live.List(f.ctx, &list,
-		client.InNamespace(f.zone),
-		client.MatchingLabels{irohDNSClaimedByUIDLabel: f.uid}))
-	names := make([]string, 0, len(list.Items))
-	for _, drs := range list.Items {
-		names = append(names, drs.Name)
-	}
-	slices.Sort(names)
+	names, err := f.listSets(f.live, func(drs *dnsv1alpha1.DNSRecordSet) string { return drs.Name }, client.MatchingLabels{irohDNSClaimedByUIDLabel: f.uid})
+	require.NoError(f.t, err)
 	return names
 }
 

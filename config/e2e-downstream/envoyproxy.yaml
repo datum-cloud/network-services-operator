@@ -31,7 +31,7 @@ spec:
                 spec:
                   containers:
                     - name: vpc-vrf-sidecar
-                      image: ghcr.io/datum-cloud/galactic-vrf:v0.0.0-main
+                      image: ghcr.io/datum-cloud/galactic-vrf:v0.12.0
                       args:
                         - --metrics-port=9182
                       securityContext:

@@ -368,6 +368,35 @@ func TestIrohDNSRelease_AFailedWriteOfTheNewSetKeepsTheOldSet(t *testing.T) {
 	assert.Equal(t, []string{f.setOf(2)}, f.claimed(), "the old set goes once the new one is written")
 }
 
+func TestIrohDNSRelease_AKeyChangeThatDefersReleasesTheOldSet(t *testing.T) {
+	for name, hold := range map[string]func(*irohReleaseFixture){
+		"another Connector holds the set of the new key": func(f *irohReleaseFixture) {
+			f.createSet(f.setOf(2), f.claimLabels(holderUID, "another"))
+		},
+		"another Connector creates the set of the new key first": func(f *irohReleaseFixture) {
+			f.intercept(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					f.createSet(obj.GetName(), f.claimLabels(holderUID, "another"))
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIrohReleaseFixture(t, connectorbinding.Observe)
+			hold(f)
+			f.report(f.boundKey(2))
+
+			f.reconcile()
+
+			assert.Empty(t, f.claimed(), "the set of the old key goes")
+			var held dnsv1alpha1.DNSRecordSet
+			require.NoError(t, f.live.Get(f.ctx, client.ObjectKey{Namespace: f.zone, Name: f.setOf(2)}, &held), "the set of the new key stays")
+			assert.Equal(t, holderUID, held.Labels[irohDNSClaimedByUIDLabel], "the set of the new key stays with its holder")
+		})
+	}
+}
+
 type releaseCase struct {
 	deleted bool
 	want    func(*irohReleaseFixture) []string

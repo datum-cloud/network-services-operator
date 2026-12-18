@@ -136,6 +136,12 @@ func runAuthSet(cmd *cobra.Command, args []string) error {
 		if err := c.Create(ctx, policy, opts...); err != nil && !apierrors.IsAlreadyExists(err) {
 			return util.ClassifyError(fmt.Errorf("enabling basic auth on %q: %w", name, err))
 		}
+	} else {
+		updated := existingPolicy.DeepCopy()
+		updated.Spec.TargetRefs = policy.Spec.TargetRefs
+		if err := c.Patch(ctx, updated, client.MergeFrom(existingPolicy), patchOpts(dryRun)...); err != nil {
+			return util.ClassifyError(fmt.Errorf("updating basic auth policy for %q: %w", name, err))
+		}
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Basic authentication enabled on %q (%d user(s)).\n", name, len(users))

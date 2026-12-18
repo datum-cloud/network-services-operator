@@ -68,10 +68,24 @@ func (r *PolicyTargetOwnerReconciler) Reconcile(ctx context.Context, req Namespa
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := ownTrafficProtectionPolicies(ctx, c, req.Namespace, targets); err != nil {
+		return ctrl.Result{}, err
+	}
+	securityPolicies, err := liveSecurityPolicies(ctx, c, req.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := ownSecurityPolicies(ctx, c, securityPolicies, targets); err != nil {
+		return ctrl.Result{}, err
+	}
 
+	return ctrl.Result{}, ownBasicAuthSecrets(ctx, c, req.Namespace, securityPolicies)
+}
+
+func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespace string, targets map[policyTargetKey]types.UID) error {
 	var trafficProtectionPolicies networkingv1alpha.TrafficProtectionPolicyList
-	if err := c.List(ctx, &trafficProtectionPolicies, client.InNamespace(req.Namespace)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to list trafficprotectionpolicies: %w", err)
+	if err := c.List(ctx, &trafficProtectionPolicies, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("failed to list trafficprotectionpolicies: %w", err)
 	}
 	for i := range trafficProtectionPolicies.Items {
 		policy := &trafficProtectionPolicies.Items[i]
@@ -83,28 +97,34 @@ func (r *PolicyTargetOwnerReconciler) Reconcile(ctx context.Context, req Namespa
 			refs = appendPolicyTarget(refs, string(ref.Group), string(ref.Kind), string(ref.Name))
 		}
 		if err := patchOwnerReferences(ctx, c, policy, targetOwnerReferences(policy.OwnerReferences, refs, targets)); err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
+	return nil
+}
 
+func liveSecurityPolicies(ctx context.Context, c client.Client, namespace string) ([]*unstructured.Unstructured, error) {
 	securityPolicies := &unstructured.UnstructuredList{}
 	securityPolicies.SetGroupVersionKind(envoySecurityPolicyGVK.GroupVersion().WithKind(envoySecurityPolicyGVK.Kind + "List"))
-	if err := c.List(ctx, securityPolicies, client.InNamespace(req.Namespace)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to list securitypolicies: %w", err)
+	if err := c.List(ctx, securityPolicies, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("failed to list securitypolicies: %w", err)
 	}
-	liveSecurityPolicies := make(map[string]*unstructured.Unstructured, len(securityPolicies.Items))
+	live := make([]*unstructured.Unstructured, 0, len(securityPolicies.Items))
 	for i := range securityPolicies.Items {
-		policy := &securityPolicies.Items[i]
-		if !policy.GetDeletionTimestamp().IsZero() {
-			continue
-		}
-		liveSecurityPolicies[policy.GetName()] = policy
-		if err := patchOwnerReferences(ctx, c, policy, targetOwnerReferences(policy.GetOwnerReferences(), securityPolicyTargets(policy), targets)); err != nil {
-			return ctrl.Result{}, err
+		if securityPolicies.Items[i].GetDeletionTimestamp().IsZero() {
+			live = append(live, &securityPolicies.Items[i])
 		}
 	}
+	return live, nil
+}
 
-	return ctrl.Result{}, ownBasicAuthSecrets(ctx, c, req.Namespace, liveSecurityPolicies)
+func ownSecurityPolicies(ctx context.Context, c client.Client, policies []*unstructured.Unstructured, targets map[policyTargetKey]types.UID) error {
+	for _, policy := range policies {
+		if err := patchOwnerReferences(ctx, c, policy, targetOwnerReferences(policy.GetOwnerReferences(), securityPolicyTargets(policy), targets)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func livePolicyTargets(ctx context.Context, c client.Client, namespace string) (map[policyTargetKey]types.UID, error) {
@@ -222,9 +242,11 @@ func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
 	return err == nil && gv.Group == envoySecurityPolicyGVK.Group && owner.Kind == envoySecurityPolicyGVK.Kind
 }
 
-func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string, policies map[string]*unstructured.Unstructured) error {
+func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string, policies []*unstructured.Unstructured) error {
+	byName := make(map[string]*unstructured.Unstructured, len(policies))
 	users := make(map[string][]*unstructured.Unstructured)
 	for _, policy := range policies {
+		byName[policy.GetName()] = policy
 		if secretName, ok := basicAuthUsersSecret(policy); ok {
 			users[secretName] = append(users[secretName], policy)
 		}
@@ -243,7 +265,7 @@ func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string,
 		if !secret.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		owners := basicAuthSecretOwnerReferences(secret.GetOwnerReferences(), users[secret.GetName()], policies)
+		owners := basicAuthSecretOwnerReferences(secret.GetOwnerReferences(), users[secret.GetName()], byName)
 		if err := patchOwnerReferences(ctx, c, secret, owners); err != nil {
 			return err
 		}

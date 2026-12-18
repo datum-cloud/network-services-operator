@@ -240,9 +240,19 @@ func (f *irohReleaseFixture) claimLabels(uid, connectorName string) map[string]s
 	})
 }
 
-func (f *irohReleaseFixture) foreignSet() client.ObjectKey {
+func (f *irohReleaseFixture) setsOfOthers() []client.ObjectKey {
 	f.t.Helper()
-	return f.createSet("iroh-of-another-connector", f.claimLabels(holderUID, "another"))
+	return []client.ObjectKey{
+		f.createSet("iroh-of-another-connector", f.claimLabels(holderUID, "another")),
+		f.createSet("unlabelled", nil),
+	}
+}
+
+func (f *irohReleaseFixture) othersStay(others []client.ObjectKey) {
+	f.t.Helper()
+	for _, key := range others {
+		assert.True(f.t, f.exists(key), "a record set that the Connector does not claim must stay: %s", key.Name)
+	}
 }
 
 func (f *irohReleaseFixture) exists(key client.ObjectKey) bool {
@@ -256,13 +266,13 @@ func TestIrohDNSRelease_AKeyChangeReleasesTheSetOfTheOldKey(t *testing.T) {
 	for _, mode := range []connectorbinding.Mode{connectorbinding.Observe, connectorbinding.Enforce} {
 		t.Run(string(mode), func(t *testing.T) {
 			f := newIrohReleaseFixture(t, mode)
-			foreign := f.foreignSet()
+			others := f.setsOfOthers()
 
 			f.report(f.boundKey(2))
 			f.reconcile()
 
 			assert.Equal(t, []string{f.setOf(2)}, f.claimed())
-			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			f.othersStay(others)
 		})
 	}
 }
@@ -286,14 +296,14 @@ func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, connectorbinding.Observe)
-			foreign := f.foreignSet()
+			others := f.setsOfOthers()
 			change(f)
 
 			f.deleteConnector()
 			f.reconcile()
 
 			assert.Empty(t, f.claimed())
-			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			f.othersStay(others)
 			assert.True(t, f.gone(), "the finalizer must go once the record sets are released")
 		})
 	}
@@ -301,14 +311,14 @@ func TestIrohDNSRelease_ADeletionReleasesEverySetTheConnectorClaims(t *testing.T
 
 func TestIrohDNSRelease_ADeletionReadsTheSetsFromTheAPIServer(t *testing.T) {
 	f := newIrohReleaseFixture(t, connectorbinding.Observe)
-	foreign := f.foreignSet()
+	others := f.setsOfOthers()
 	f.r.Downstream = &planeCluster{scheme: f.scheme, client: staleCacheClient(f.live), reader: f.live}
 
 	f.deleteConnector()
 	f.reconcile()
 
 	assert.Empty(t, f.claimed(), "a stale cache must not stop the release")
-	assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+	f.othersStay(others)
 	assert.True(t, f.gone())
 }
 
@@ -334,13 +344,13 @@ func TestIrohDNSRelease_AConnectorThatPublishesNothingReleasesEverySet(t *testin
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, tc.mode)
-			foreign := f.foreignSet()
+			others := f.setsOfOthers()
 			tc.change(f)
 
 			f.reconcile()
 
 			assert.Empty(t, f.claimed())
-			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			f.othersStay(others)
 		})
 	}
 }
@@ -513,23 +523,6 @@ func TestIrohDNSRelease_ASetAlreadyGoneCountsAsReleased(t *testing.T) {
 	}
 }
 
-func TestIrohDNSRelease_AnUnlabelledSetStays(t *testing.T) {
-	for name, change := range map[string]func(*irohReleaseFixture){
-		"at a key change": func(f *irohReleaseFixture) { f.report(f.boundKey(2)) },
-		"at a deletion":   func(f *irohReleaseFixture) { f.deleteConnector() },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newIrohReleaseFixture(t, connectorbinding.Observe)
-			unlabelled := f.createSet("unlabelled", nil)
-			change(f)
-
-			f.reconcile()
-
-			assert.True(t, f.exists(unlabelled), "a record set with no claim label must stay")
-		})
-	}
-}
-
 func TestIrohDNSRelease_AConnectorReleasesEachOfItsSets(t *testing.T) {
 	for name, tc := range map[string]releaseCase{
 		"while it publishes": {false, func(f *irohReleaseFixture) []string { return []string{f.setOf(1)} }},
@@ -555,7 +548,7 @@ func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
 	for name, at := range afterAKeyChange {
 		t.Run(name, func(t *testing.T) {
 			f := newIrohReleaseFixture(t, connectorbinding.Observe)
-			foreign := f.foreignSet()
+			others := f.setsOfOthers()
 			f.changeKey(at)
 			refused := errors.New("list refused")
 			f.intercept(interceptor.Funcs{
@@ -571,7 +564,7 @@ func TestIrohDNSRelease_AFailedListKeepsEverySet(t *testing.T) {
 
 			require.ErrorIs(t, err, refused)
 			assert.ElementsMatch(t, append(at.want(f), f.setOf(1)), f.claimed())
-			assert.True(t, f.exists(foreign), "a record set another Connector claims must stay")
+			f.othersStay(others)
 			assert.False(t, f.gone(), "the finalizer must stay while the record sets cannot be listed")
 		})
 	}

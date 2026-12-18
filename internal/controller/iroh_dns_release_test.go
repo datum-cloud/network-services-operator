@@ -37,7 +37,12 @@ import (
 	"go.datum.net/network-services-operator/internal/iroh"
 )
 
-const releaseProject = "release-project"
+const (
+	releaseProject = "release-project"
+
+	downstreamCacheSyncTimeout = 10 * time.Second
+	downstreamCacheSyncPoll    = 50 * time.Millisecond
+)
 
 type irohReleaseFixture struct {
 	t   *testing.T
@@ -97,7 +102,7 @@ func newIrohReleaseFixture(t *testing.T, mode connectorbinding.Mode) *irohReleas
 		cancel()
 		require.NoError(t, <-stopped)
 	})
-	syncCtx, synced := context.WithTimeout(ctx, heardWithin)
+	syncCtx, synced := context.WithTimeout(ctx, downstreamCacheSyncTimeout)
 	defer synced()
 	require.True(t, downstream.GetCache().WaitForCacheSync(syncCtx), "the downstream cache syncs")
 
@@ -186,13 +191,13 @@ func (f *irohReleaseFixture) versions(reader client.Reader) ([]string, error) {
 func (f *irohReleaseFixture) settle() {
 	f.t.Helper()
 	require.Eventually(f.t, func() bool {
-		live, err := f.versions(f.live)
+		fromAPIServer, err := f.versions(f.live)
 		if err != nil {
 			return false
 		}
-		cached, err := f.versions(f.cached)
-		return err == nil && slices.Equal(live, cached)
-	}, heardWithin, 50*time.Millisecond, "the downstream cache shows the record sets of the API server")
+		fromCache, err := f.versions(f.cached)
+		return err == nil && slices.Equal(fromAPIServer, fromCache)
+	}, downstreamCacheSyncTimeout, downstreamCacheSyncPoll, "the downstream cache shows the record sets of the API server")
 }
 
 func (f *irohReleaseFixture) tryReconcile() (ctrl.Result, error) {

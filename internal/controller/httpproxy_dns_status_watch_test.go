@@ -5,9 +5,7 @@ package controller
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -99,14 +97,14 @@ func TestHTTPProxyHostnameStatusFollowsDNSRecordSet(t *testing.T) {
 
 func startDNSStatusEnv(t *testing.T) (*rest.Config, *runtime.Scheme) {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "go.miloapis.com/dns").Output()
+	dnsModule, err := goModuleDir("go.miloapis.com/dns")
 	require.NoError(t, err)
 	env := &envtest.Environment{
 		CRDDirectoryPaths: append([]string{
 			filepath.Join("..", "..", "config", "crd", "bases"),
 			filepath.Join("..", "..", "config", "tools", "envoy-gateway", "charts",
 				"gateway-helm-v0.0.0-latest", "gateway-helm", "crds", "generated"),
-			filepath.Join(strings.TrimSpace(string(out)), "config", "crd", "bases"),
+			filepath.Join(dnsModule, "config", "crd", "bases"),
 		}, installedGatewayAPICRDPaths(t)...),
 		ErrorIfCRDPathMissing: true,
 	}

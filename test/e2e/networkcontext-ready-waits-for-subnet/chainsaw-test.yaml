@@ -1,0 +1,122 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: networkcontext-ready-waits-for-subnet
+spec:
+  cluster: nso-standard
+  steps:
+    - name: The network gets a range in the location
+      try:
+        - create:
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: Network
+              metadata:
+                name: subnet-wait-net
+                namespace: ipam-e2e-alpha
+              spec:
+                ipam:
+                  mode: Auto
+                ipFamilies:
+                  - IPv6
+        - apply:
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkContext
+              metadata:
+                name: subnet-wait-net-us-central-1
+                namespace: ipam-e2e-alpha
+              spec:
+                network:
+                  name: subnet-wait-net
+                location:
+                  name: us-central-1
+                ipFamilies:
+                  - IPv6
+                mtu: 1440
+        - assert:
+            timeout: 2m
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkContext
+              metadata:
+                name: subnet-wait-net-us-central-1
+                namespace: ipam-e2e-alpha
+              status:
+                (conditions[?type == 'IPAMAllocated'] | [0].status): "True"
+
+    - name: A workload binds to the network in the location
+      try:
+        - create:
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkBinding
+              metadata:
+                name: subnet-wait-binding
+              spec:
+                network:
+                  name: subnet-wait-net
+                  namespace: ipam-e2e-alpha
+                location:
+                  name: us-central-1
+
+    - name: The location and the binding wait for the location's Subnet
+      try:
+        - assert:
+            timeout: 1m
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkContext
+              metadata:
+                name: subnet-wait-net-us-central-1
+                namespace: ipam-e2e-alpha
+              status:
+                (conditions[?type == 'Ready'] | [0].status): "False"
+                (conditions[?type == 'Ready'] | [0].reason): SubnetNotReady
+                (contains(conditions[?type == 'Ready'] | [0].message, 'subnet-wait-net-us-central-1-ipv6')): true
+        - assert:
+            timeout: 1m
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkBinding
+              metadata:
+                name: subnet-wait-binding
+              status:
+                (conditions[?type == 'Ready'] | [0].status): "False"
+                (conditions[?type == 'Ready'] | [0].reason): NetworkContextNotReady
+
+    - name: The location's cell reports the range in place
+      use:
+        template: ../_steps/report-subnet-programmed.yaml
+        with:
+          bindings:
+            - { name: contextName, value: subnet-wait-net-us-central-1 }
+            - { name: contextNamespace, value: ipam-e2e-alpha }
+
+    - name: The location and the binding become ready
+      try:
+        - assert:
+            timeout: 1m
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkContext
+              metadata:
+                name: subnet-wait-net-us-central-1
+                namespace: ipam-e2e-alpha
+              status:
+                (conditions[?type == 'Ready'] | [0].status): "True"
+                (conditions[?type == 'Ready'] | [0].reason): Ready
+        - assert:
+            timeout: 1m
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: NetworkBinding
+              metadata:
+                name: subnet-wait-binding
+              status:
+                networkContextRef:
+                  namespace: ipam-e2e-alpha
+                  name: subnet-wait-net-us-central-1
+                (conditions[?type == 'Ready'] | [0].status): "True"
+                (conditions[?type == 'Ready'] | [0].reason): NetworkContextReady

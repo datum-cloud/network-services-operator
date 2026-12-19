@@ -80,6 +80,17 @@ spec:
                   apiGroup: networking.datumapis.com
                   kind: LoadBalancer
                   name: presence-rebind-consumer
+
+    - name: The location's cell reports the range in place
+      use:
+        template: ../_steps/report-subnet-programmed.yaml
+        with:
+          bindings:
+            - { name: contextName, value: presence-rebind-net-presence-rebind-loc }
+            - { name: contextNamespace, value: presence-rebind-project }
+
+    - name: The network is present in the location
+      try:
         - assert:
             timeout: 2m
             resource:
@@ -212,6 +223,17 @@ spec:
               kubectl -n presence-rebind-project patch networkcontext \
                 presence-rebind-net-presence-rebind-loc --type=merge \
                 -p '{"metadata":{"finalizers":[]}}'
+
+    - name: The location's cell reports the fresh presence's range in place
+      use:
+        template: ../_steps/report-subnet-programmed.yaml
+        with:
+          bindings:
+            - { name: contextName, value: presence-rebind-net-presence-rebind-loc }
+            - { name: contextNamespace, value: presence-rebind-project }
+
+    - name: The fresh presence serves the replacement
+      try:
         - assert:
             timeout: 45s
             resource:

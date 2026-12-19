@@ -128,6 +128,13 @@ type NetworkContextIPAMStatus struct {
 	IPv6ClaimRef *NetworkPrefixRef `json:"ipv6ClaimRef,omitempty"`
 }
 
+func (s *NetworkContextStatus) IPv6SubnetName() string {
+	if s.IPAM == nil || s.IPAM.IPv6SubnetRef == nil {
+		return ""
+	}
+	return s.IPAM.IPv6SubnetRef.Name
+}
+
 const (
 	// NetworkContextReady indicates whether or not the network context is ready for use.
 	NetworkContextReady = "Ready"
@@ -140,6 +147,8 @@ const (
 	// NetworkContextReadyReasonTerminating means the context is being deleted.
 	// Nothing may be bound to it, and nothing may adopt it.
 	NetworkContextReadyReasonTerminating = "Terminating"
+
+	NetworkContextReadyReasonSubnetNotReady = "SubnetNotReady"
 )
 
 // NetworkContextUnclaimedSinceAnnotation records when the last consumer stopped

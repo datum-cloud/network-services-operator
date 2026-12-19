@@ -201,17 +201,17 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		created: n.CreationTimestamp, fallback: ScopeNetwork,
 	}, n.Status.Conditions, []string{networkingv1alpha.NetworkIPAMAllocated, networkingv1alpha.NetworkReady}, now)...)
 
-	readyContexts := map[string]bool{}
+	failingLocations := map[string]bool{}
 	for i := range ne.contexts {
 		c := &ne.contexts[i]
 		loc := c.Spec.Location.Name
-		if apimeta.IsStatusConditionTrue(c.Status.Conditions, networkingv1alpha.NetworkContextReady) {
-			readyContexts[loc] = true
+		if anyFailing(c.Status.Conditions, contextCauseTypes) {
+			failingLocations[loc] = true
 		}
 		causes = append(causes, failingCauses(subject{
 			object: fmt.Sprintf("network %s in %s", n.Name, loc), kind: KindNetworkContext, name: c.Name,
 			location: loc, created: c.CreationTimestamp, fallback: ScopeLocation,
-		}, c.Status.Conditions, []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}, now)...)
+		}, c.Status.Conditions, reportedContextTypes(ne, c), now)...)
 	}
 
 	for i := range ne.bindings {
@@ -221,7 +221,7 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 			continue
 		}
 		loc := b.Spec.Location.Name
-		if isPointer(KindNetworkBinding, ready.Type, ready.Reason) && locationKnown(ne, loc) {
+		if isPointer(KindNetworkBinding, ready.Type, ready.Reason) && failingLocations[loc] {
 			continue
 		}
 		workload := ""
@@ -240,7 +240,7 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 		causes = append(causes, failingCauses(subject{
 			object: fmt.Sprintf("address range for network %s in %s", n.Name, loc), kind: KindSubnet, name: s.Name,
 			location: loc, created: s.CreationTimestamp, fallback: ScopeLocation,
-		}, s.Status.Conditions, []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}, now)...)
+		}, s.Status.Conditions, subnetCauseTypes, now)...)
 	}
 
 	for i := range ne.claims {
@@ -261,9 +261,32 @@ func networkCauses(ne *networkEvidence, now time.Time) []Cause {
 	return causes
 }
 
-func locationKnown(ne *networkEvidence, loc string) bool {
-	for _, c := range ne.contexts {
-		if c.Spec.Location.Name == loc {
+var (
+	subnetCauseTypes  = []string{networkingv1alpha.SubnetAllocated, networkingv1alpha.SubnetProgrammed, networkingv1alpha.SubnetReady}
+	contextCauseTypes = []string{networkingv1alpha.NetworkContextIPAMAllocated, networkingv1alpha.NetworkContextReady}
+)
+
+func reportedContextTypes(ne *networkEvidence, c *networkingv1alpha.NetworkContext) []string {
+	ready := apimeta.FindStatusCondition(c.Status.Conditions, networkingv1alpha.NetworkContextReady)
+	if ready != nil && isPointer(KindNetworkContext, ready.Type, ready.Reason) && subnetFailing(ne, c.Status.IPv6SubnetName()) {
+		return []string{networkingv1alpha.NetworkContextIPAMAllocated}
+	}
+	return contextCauseTypes
+}
+
+func subnetFailing(ne *networkEvidence, name string) bool {
+	for i := range ne.subnets {
+		s := &ne.subnets[i]
+		if s.Name == name && anyFailing(s.Status.Conditions, subnetCauseTypes) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyFailing(conditions []metav1.Condition, types []string) bool {
+	for _, t := range types {
+		if c := apimeta.FindStatusCondition(conditions, t); c != nil && Failing(*c) {
 			return true
 		}
 	}
@@ -295,7 +318,7 @@ func claimCauses(claim *networkingv1alpha.NetworkInterfaceClaim, now time.Time) 
 	reported := *ready
 	if isPointer(KindNetworkInterfaceClaim, ready.Type, ready.Reason) {
 		unmet := strings.TrimPrefix(ready.Reason, notPrefix)
-		if c := apimeta.FindStatusCondition(claim.Status.Conditions, unmet); c != nil {
+		if c := apimeta.FindStatusCondition(claim.Status.Conditions, unmet); c != nil && Failing(*c) {
 			reported = *c
 		}
 	}

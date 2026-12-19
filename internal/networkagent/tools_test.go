@@ -125,26 +125,15 @@ func TestANetworkWithoutIPv6IsTheCustomersToFix(t *testing.T) {
 }
 
 func TestTheWalkFollowsAWorkloadsAttachmentToTheLocationThatSaysWhy(t *testing.T) {
-	ctx := readyContext("default", "us-east-1")
+	ctx := readyContext("us-east-1")
 	ctx.Status.Conditions = []metav1.Condition{
 		cond("IPAMAllocated", "AllocationFailed", metav1.ConditionFalse, time.Hour),
 		cond("Ready", "AllocationFailed", metav1.ConditionFalse, time.Hour),
 	}
-	binding := networkingv1alpha.NetworkBinding{
-		ObjectMeta: meta("api-us-east-1", nil),
-		Spec: networkingv1alpha.NetworkBindingSpec{
-			Network:  networkingv1alpha.NetworkRef{Name: "default"},
-			Location: locationRef("us-east-1"),
-			Consumer: &networkingv1alpha.NetworkBindingConsumer{Kind: "WorkloadDeployment", Name: "api"},
-		},
-		Status: networkingv1alpha.NetworkBindingStatus{Conditions: []metav1.Condition{
-			cond("Ready", "NetworkContextNotReady", metav1.ConditionFalse, time.Hour),
-		}},
-	}
 	d := diagnose(t, &fakeReader{
 		networks: []networkingv1alpha.Network{readyNetwork("default")},
 		contexts: []networkingv1alpha.NetworkContext{ctx},
-		bindings: []networkingv1alpha.NetworkBinding{binding},
+		bindings: []networkingv1alpha.NetworkBinding{waitingForItsLocation()},
 	}, "default")
 
 	require.NotNil(t, d.RootCause)
@@ -152,8 +141,150 @@ func TestTheWalkFollowsAWorkloadsAttachmentToTheLocationThatSaysWhy(t *testing.T
 	assert.Equal(t, "AllocationFailed", d.RootCause.Reason)
 	assert.Equal(t, "us-east-1", d.RootCause.Location)
 	for _, c := range d.OtherCauses {
-		assert.NotEqual(t, "NetworkContextNotReady", c.Reason, "a pointer must not be reported when its target is known")
+		assert.NotEqual(t, "NetworkContextNotReady", c.Reason, "a pointer must not be reported when its target says why")
 	}
+}
+
+func waitingForItsLocation() networkingv1alpha.NetworkBinding {
+	return networkingv1alpha.NetworkBinding{
+		ObjectMeta: meta("api-us-east-1", nil),
+		Spec: networkingv1alpha.NetworkBindingSpec{
+			Network:  networkingv1alpha.NetworkRef{Name: "default"},
+			Location: locationRef("us-east-1"),
+			Consumer: &networkingv1alpha.NetworkBindingConsumer{Kind: "WorkloadDeployment", Name: "api"},
+		},
+		Status: networkingv1alpha.NetworkBindingStatus{Conditions: []metav1.Condition{
+			cond("Ready", "NetworkContextNotReady", metav1.ConditionFalse, time.Minute),
+		}},
+	}
+}
+
+func waitingForItsSubnet(subnetConditions ...metav1.Condition) (networkingv1alpha.NetworkContext, networkingv1alpha.Subnet) {
+	ctx := readyContext("us-east-1")
+	ctx.Status.IPAM = &networkingv1alpha.NetworkContextIPAMStatus{
+		IPv6SubnetRef: &networkingv1alpha.LocalSubnetReference{Name: "default-us-east-1-ipv6"},
+	}
+	ctx.Status.Conditions = []metav1.Condition{
+		cond("IPAMAllocated", "Allocated", metav1.ConditionTrue, time.Minute),
+		cond("Ready", "SubnetNotReady", metav1.ConditionFalse, time.Minute),
+	}
+	subnet := networkingv1alpha.Subnet{
+		ObjectMeta: meta("default-us-east-1-ipv6", nil),
+		Spec: networkingv1alpha.SubnetSpec{
+			NetworkContext: networkingv1alpha.LocalNetworkContextRef{Name: ctx.Name},
+			Location:       locationRef("us-east-1"),
+		},
+		Status: networkingv1alpha.SubnetStatus{Conditions: subnetConditions},
+	}
+	return ctx, subnet
+}
+
+func TestTheWalkFollowsAWorkloadsAttachmentThroughItsLocationToTheSubnet(t *testing.T) {
+	ctx, subnet := waitingForItsSubnet(
+		cond("Allocated", "PrefixAllocated", metav1.ConditionTrue, time.Minute),
+		cond("Programmed", "ProgrammingInProgress", metav1.ConditionFalse, time.Minute),
+		cond("Ready", "NotProgrammed", metav1.ConditionFalse, time.Minute),
+	)
+	d := diagnose(t, &fakeReader{
+		networks: []networkingv1alpha.Network{readyNetwork("default")},
+		contexts: []networkingv1alpha.NetworkContext{ctx},
+		bindings: []networkingv1alpha.NetworkBinding{waitingForItsLocation()},
+		subnets:  []networkingv1alpha.Subnet{subnet},
+	}, "default")
+
+	require.NotNil(t, d.RootCause)
+	assert.Equal(t, KindSubnet, d.RootCause.Kind)
+	assert.Equal(t, "ProgrammingInProgress", d.RootCause.Reason)
+	assert.Equal(t, "us-east-1", d.RootCause.Location)
+	for _, c := range append([]Cause{*d.RootCause}, d.OtherCauses...) {
+		assert.Equal(t, KindSubnet, c.Kind, "a pointer must not be reported when its target says why")
+		assert.Equal(t, ActionabilityTransient, c.Actionability, "%s %s", c.Kind, c.Reason)
+	}
+}
+
+func TestTheDiagnosisReportsAWaitWhoseTargetSaysNothing(t *testing.T) {
+	ctx, subnet := waitingForItsSubnet(
+		cond("Allocated", "PrefixAllocated", metav1.ConditionTrue, time.Minute),
+		cond("Programmed", "Programmed", metav1.ConditionTrue, time.Minute),
+		cond("Ready", "Ready", metav1.ConditionTrue, time.Minute),
+	)
+	deleting := ago(time.Minute)
+	subnet.DeletionTimestamp = &deleting
+	location := []networkingv1alpha.NetworkContext{ctx}
+	workload := []networkingv1alpha.NetworkBinding{waitingForItsLocation()}
+
+	for name, tc := range map[string]struct {
+		evidence fakeReader
+		kind     string
+		reason   string
+		scope    Scope
+	}{
+		"a location whose Subnet is missing from the evidence": {
+			fakeReader{contexts: location}, KindNetworkContext, "SubnetNotReady", ScopeLocation,
+		},
+		"a location whose Subnet has nothing failing": {
+			fakeReader{contexts: location, subnets: []networkingv1alpha.Subnet{subnet}},
+			KindNetworkContext, "SubnetNotReady", ScopeLocation,
+		},
+		"a workload whose location is missing from the evidence": {
+			fakeReader{bindings: workload}, KindNetworkBinding, "NetworkContextNotReady", ScopeLocation,
+		},
+		"a workload whose location has nothing failing": {
+			fakeReader{contexts: []networkingv1alpha.NetworkContext{readyContext("us-east-1")}, bindings: workload},
+			KindNetworkBinding, "NetworkContextNotReady", ScopeLocation,
+		},
+		"an instance whose step is missing": {
+			fakeReader{claims: []networkingv1alpha.NetworkInterfaceClaim{waitingForItsStep()}},
+			KindNetworkInterfaceClaim, "NotBound", ScopeInstance,
+		},
+		"an instance whose step has nothing failing": {
+			fakeReader{claims: []networkingv1alpha.NetworkInterfaceClaim{
+				waitingForItsStep(cond("Bound", "Bound", metav1.ConditionTrue, time.Minute)),
+			}},
+			KindNetworkInterfaceClaim, "NotBound", ScopeInstance,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.evidence.networks = []networkingv1alpha.Network{readyNetwork("default")}
+			d := diagnose(t, &tc.evidence, "default")
+
+			require.NotNil(t, d.RootCause, "the wait must stay in the diagnosis")
+			assert.Equal(t, tc.kind, d.RootCause.Kind)
+			assert.Equal(t, tc.reason, d.RootCause.Reason)
+			assert.Equal(t, ActionabilityTransient, d.RootCause.Actionability)
+			assert.Equal(t, tc.scope, d.RootCause.Scope)
+		})
+	}
+}
+
+func TestALocationWaitingForItsSubnetKeepsItsWaitWhenAnotherSubnetFails(t *testing.T) {
+	ctx, own := waitingForItsSubnet(
+		cond("Allocated", "PrefixAllocated", metav1.ConditionTrue, time.Minute),
+		cond("Programmed", "Programmed", metav1.ConditionTrue, time.Minute),
+		cond("Ready", "Ready", metav1.ConditionTrue, time.Minute),
+	)
+	claimed := own
+	claimed.ObjectMeta = meta("default-us-east-1-claimed", nil)
+	claimed.Status.Conditions = []metav1.Condition{
+		cond("Allocated", "PrefixAllocated", metav1.ConditionTrue, time.Minute),
+		cond("Programmed", "ProgrammingInProgress", metav1.ConditionFalse, time.Minute),
+		cond("Ready", "NotProgrammed", metav1.ConditionFalse, time.Minute),
+	}
+
+	d := diagnose(t, &fakeReader{
+		networks: []networkingv1alpha.Network{readyNetwork("default")},
+		contexts: []networkingv1alpha.NetworkContext{ctx},
+		subnets:  []networkingv1alpha.Subnet{own, claimed},
+	}, "default")
+
+	require.NotNil(t, d.RootCause)
+	var waits []string
+	for _, c := range append([]Cause{*d.RootCause}, d.OtherCauses...) {
+		if c.Kind == KindNetworkContext {
+			waits = append(waits, c.Reason)
+		}
+	}
+	assert.Equal(t, []string{"SubnetNotReady"}, waits, "another Subnet's failure does not stand for this location's own Subnet")
 }
 
 func TestAMissingNetworkNamedByAWorkloadIsReportedOnTheWorkload(t *testing.T) {
@@ -178,18 +309,22 @@ func TestAMissingNetworkNamedByAWorkloadIsReportedOnTheWorkload(t *testing.T) {
 	assert.Equal(t, ActionabilityUser, d.RootCause.Actionability)
 }
 
-func TestAnInterfaceClaimPointingAtAStepReportsTheStep(t *testing.T) {
-	claim := networkingv1alpha.NetworkInterfaceClaim{
+func waitingForItsStep(stepConditions ...metav1.Condition) networkingv1alpha.NetworkInterfaceClaim {
+	return networkingv1alpha.NetworkInterfaceClaim{
 		ObjectMeta: meta("api-0-eth0", map[string]string{WorkloadNameLabel: "api"}),
 		Spec:       networkingv1alpha.NetworkInterfaceClaimSpec{Network: networkingv1alpha.LocalNetworkRef{Name: "default"}},
-		Status: networkingv1alpha.NetworkInterfaceClaimStatus{Conditions: []metav1.Condition{
-			cond("Bound", "AddressFamilyNotCarried", metav1.ConditionFalse, time.Hour),
-			cond("Ready", "NotBound", metav1.ConditionFalse, time.Hour),
-		}},
+		Status: networkingv1alpha.NetworkInterfaceClaimStatus{Conditions: append(stepConditions,
+			cond("Ready", "NotBound", metav1.ConditionFalse, time.Minute),
+		)},
 	}
+}
+
+func TestAnInterfaceClaimPointingAtAStepReportsTheStep(t *testing.T) {
 	d := diagnose(t, &fakeReader{
 		networks: []networkingv1alpha.Network{readyNetwork("default")},
-		claims:   []networkingv1alpha.NetworkInterfaceClaim{claim},
+		claims: []networkingv1alpha.NetworkInterfaceClaim{
+			waitingForItsStep(cond("Bound", "AddressFamilyNotCarried", metav1.ConditionFalse, time.Hour)),
+		},
 	}, "default")
 	require.NotNil(t, d.RootCause)
 	assert.Equal(t, "AddressFamilyNotCarried", d.RootCause.Reason)
@@ -247,7 +382,7 @@ func TestGetShowsLocationsWorkloadsServicesAndKeptInterfaces(t *testing.T) {
 	}
 	r := &fakeReader{
 		networks: []networkingv1alpha.Network{readyNetwork("default")},
-		contexts: []networkingv1alpha.NetworkContext{readyContext("default", "dfw")},
+		contexts: []networkingv1alpha.NetworkContext{readyContext("dfw")},
 		subnets:  []networkingv1alpha.Subnet{sub},
 		interfaces: []networkingv1alpha.NetworkInterface{
 			boundInterface("api-0", "dfw", "api", true),

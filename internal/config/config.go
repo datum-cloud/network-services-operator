@@ -247,6 +247,9 @@ func (c *NetworkPresenceConfig) validate() error {
 // InternalDNSConfig configures managed resolver access and private service
 // programming.
 type InternalDNSConfig struct {
+	// MASQUEProvider names the trusted Galactic packet provider for DNS. Empty
+	// preserves workload-only routing without requiring the Edge APIs.
+	MASQUEProvider string `json:"masqueProvider,omitempty"`
 	// Enabled activates the alpha Internal DNS integration.
 	Enabled bool `json:"enabled,omitempty"`
 
@@ -2035,6 +2038,14 @@ type HTTPProxyConfig struct {
 	//
 	// +default=5
 	MaxConcurrentReconciles int `json:"maxConcurrentReconciles,omitempty"`
+
+	// RecentUnprogrammedWindow is how long after an HTTPProxy stops being
+	// Programmed it still counts in the recent unprogrammed metrics. A proxy
+	// that stays unprogrammed longer drops out of those series and remains in
+	// the all-time unprogrammed series.
+	//
+	// +default="24h"
+	RecentUnprogrammedWindow *metav1.Duration `json:"recentUnprogrammedWindow"`
 }
 
 // +k8s:deepcopy-gen=true
@@ -2185,6 +2196,16 @@ func (c *NetworkServicesOperator) Validate() error {
 	}
 	if err := c.DownstreamResourceManagement.validate(); err != nil {
 		return fmt.Errorf("downstreamResourceManagement: %w", err)
+	}
+	if err := c.HTTPProxy.validate(); err != nil {
+		return fmt.Errorf("httpProxy: %w", err)
+	}
+	return nil
+}
+
+func (c *HTTPProxyConfig) validate() error {
+	if c.RecentUnprogrammedWindow != nil && c.RecentUnprogrammedWindow.Duration <= 0 {
+		return fmt.Errorf("recentUnprogrammedWindow must be positive, got %s", c.RecentUnprogrammedWindow.Duration)
 	}
 	return nil
 }

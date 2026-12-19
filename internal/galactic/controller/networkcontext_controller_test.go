@@ -95,6 +95,7 @@ func newVPCFixture(t *testing.T, objects ...client.Object) *vpcFixture {
 	presence := &networkingv1alpha.NetworkContext{}
 	presence.Namespace = vpcTestNamespace
 	presence.Name = vpcTestNetwork + "-" + vpcTestLocation
+	presence.UID = "network-context-uid"
 	presence.Spec.Network = networkingv1alpha.LocalNetworkRef{Name: vpcTestNetwork}
 
 	subnet := &networkingv1alpha.Subnet{}
@@ -156,6 +157,10 @@ func TestVPCTakesItsIdentifierFromTheNetworksFabricIdentity(t *testing.T) {
 	fixture.reconcile()
 
 	vpc := fixture.vpc()
+	owner := metav1.GetControllerOf(vpc)
+	if owner == nil || owner.APIVersion != networkingv1alpha.GroupVersion.String() || owner.Kind != "NetworkContext" || owner.Name != vpcTestNetwork+"-"+vpcTestLocation || owner.UID != "network-context-uid" {
+		t.Fatalf("VPC producer did not pin the network context controller: %+v", owner)
+	}
 	if vpc.Status.VPC != vpcTestIdentifier {
 		t.Fatalf("VPC identifier: got %q, want %q", vpc.Status.VPC, vpcTestIdentifier)
 	}

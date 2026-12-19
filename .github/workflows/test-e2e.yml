@@ -48,7 +48,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
         with:
-          version: v3.22.1
+          version: v3.22.2
 
       # The same installer the federated workflow uses. An explicit `make` list
       # here meant the two workflows disagreed about which binaries exist, and

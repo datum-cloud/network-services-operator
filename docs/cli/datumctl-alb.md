@@ -244,6 +244,10 @@ Three things worth knowing:
 - **Every `--user` in one command gets the same password.** The password is read once from stdin. Distinct passwords per user are not possible here.
 - **`set` replaces the whole user list**, it does not merge. Pass every user you want to keep.
 - `unset` removes the policy and the secret together.
+- **The policy guards the load balancer's route, not its Gateway.** Every rule of the load balancer is
+  behind the password, over both HTTP and HTTPS. The Gateway stays free of the filter because the
+  certificate solver serves `/.well-known/acme-challenge/<token>` there; a Gateway-targeted policy
+  answers that challenge with a 401, and the hostname's certificate then never issues.
 
 `auth list` and `describe` show every basic auth policy on the load balancer, not only the one `auth set` writes. That includes a policy you attach to one rule yourself. Each line names the rules it guards (`all` for the whole load balancer), its usernames, and whether the edge accepted it:
 

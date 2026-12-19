@@ -54,8 +54,10 @@ spec:
             description: DomainSpec defines the desired state of Domain
             properties:
               desiredRegistrationRefreshAttempt:
-                description: DesiredRegistrationRefreshAttempt is the desired time
-                  of the next registration refresh attempt.
+                description: |-
+                  DesiredRegistrationRefreshAttempt is the desired time of the next registration refresh attempt.
+                  A requested refresh runs no sooner than 5 minutes after the previous refresh attempt; an
+                  earlier request is held until then.
                 format: date-time
                 type: string
                 x-kubernetes-validations:

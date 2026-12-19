@@ -1,4 +1,6 @@
 import {
+  hasActiveEntitlement,
+  toConnectClients,
   toHTTPProxyList,
   toNetwork,
   toNetworkInterfaceList,
@@ -10,7 +12,11 @@ import {
   toSubnetList,
 } from '../adapter';
 import type {
+  RawConnectGatewayPlacement,
+  RawConnectNetworkBinding,
+  RawConnector,
   RawHTTPProxyList,
+  RawServiceEntitlement,
   RawNetwork,
   RawNetworkInterface,
   RawNetworkInterfaceList,
@@ -22,6 +28,7 @@ import type {
   RawSubnetList,
 } from '../adapter';
 import type {
+  ConnectClient,
   HTTPProxy,
   Network,
   NetworkInterface,
@@ -183,6 +190,63 @@ export function useNetworkInterfaces(
   });
 }
 
+const CONNECT_SERVICE_NAME = 'connect.datumapis.com';
+const SERVICEENTITLEMENTS_PATH = '/apis/services.miloapis.com/v1alpha1/serviceentitlements';
+const CONNECT_BASE = '/apis/connect.datumapis.com/v1alpha1/namespaces/default';
+const CONNECTNETWORKBINDINGS_PATH = `${CONNECT_BASE}/connectnetworkbindings`;
+const CONNECTORS_PATH = `${CONNECT_BASE}/connectors`;
+const CONNECTGATEWAYPLACEMENTS_PATH = `${CONNECT_BASE}/connectgatewayplacements`;
+
+async function listIfServed<T>(projectId: string, path: string): Promise<T[] | null> {
+  const items: T[] = [];
+  let next: string | undefined;
+  try {
+    for (let page = 0; page < NETWORKINTERFACE_MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({ limit: String(NETWORKINTERFACE_PAGE_SIZE) });
+      if (next) params.set('continue', next);
+      const body = await proxyFetch<{ items?: T[]; metadata?: { continue?: string } }>(
+        projectId,
+        `${path}?${params.toString()}`
+      );
+      items.push(...(body.items ?? []));
+      next = body.metadata?.continue;
+      if (!next) break;
+    }
+    return items;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+    throw error;
+  }
+}
+
+async function fetchConnectClients(projectId: string, networkName: string): Promise<ConnectClient[] | null> {
+  const entitlements = await listIfServed<RawServiceEntitlement>(projectId, SERVICEENTITLEMENTS_PATH);
+  if (!entitlements || !hasActiveEntitlement(entitlements, CONNECT_SERVICE_NAME)) return null;
+
+  const bindings = await listIfServed<RawConnectNetworkBinding>(projectId, CONNECTNETWORKBINDINGS_PATH);
+  if (!bindings) return null;
+  if (!bindings.some((b) => b.spec?.networkRef === networkName)) return [];
+
+  const [connectors, placements] = await Promise.all([
+    listIfServed<RawConnector>(projectId, CONNECTORS_PATH),
+    listIfServed<RawConnectGatewayPlacement>(projectId, CONNECTGATEWAYPLACEMENTS_PATH),
+  ]);
+  return toConnectClients(networkName, bindings, connectors ?? [], placements ?? []);
+}
+
+export function useConnectClients(
+  projectId: string | undefined,
+  networkName: string | undefined
+): UseQueryResult<ConnectClient[] | null, ApiError> {
+  return useQuery({
+    queryKey: [PLUGIN_ID, 'connectClients', projectId, networkName],
+    enabled: !!projectId && !!networkName,
+    queryFn: () => fetchConnectClients(projectId as string, networkName as string),
+    refetchInterval: REFETCH_INTERVAL_MS,
+    retry: false,
+  });
+}
+
 async function fetchNetworkServices(projectId: string): Promise<NetworkService[]> {
   const body = await proxyFetch<RawNetworkServiceList>(projectId, `${NETWORKSERVICES_PATH}?limit=100`);
   return toNetworkServiceList(body.items ?? []);
@@ -317,6 +381,7 @@ export interface NetworkPermissions {
   canUpdateNetwork: boolean;
   canDeleteNetwork: boolean;
   canCreateService: boolean;
+  canUpdateService: boolean;
   canDeleteService: boolean;
 }
 
@@ -325,19 +390,21 @@ export const NO_NETWORK_PERMISSIONS: NetworkPermissions = {
   canUpdateNetwork: false,
   canDeleteNetwork: false,
   canCreateService: false,
+  canUpdateService: false,
   canDeleteService: false,
 };
 
 async function fetchNetworkPermissions(projectId: string): Promise<NetworkPermissions> {
-  const [canCreateNetwork, canUpdateNetwork, canDeleteNetwork, canCreateService, canDeleteService] =
+  const [canCreateNetwork, canUpdateNetwork, canDeleteNetwork, canCreateService, canUpdateService, canDeleteService] =
     await Promise.all([
       canPerform(projectId, NETWORKING_GROUP, 'networks', 'create'),
       canPerform(projectId, NETWORKING_GROUP, 'networks', 'patch'),
       canPerform(projectId, NETWORKING_GROUP, 'networks', 'delete'),
       canPerform(projectId, NETWORKING_GROUP, 'networkservices', 'create'),
+      canPerform(projectId, NETWORKING_GROUP, 'networkservices', 'patch'),
       canPerform(projectId, NETWORKING_GROUP, 'networkservices', 'delete'),
     ]);
-  return { canCreateNetwork, canUpdateNetwork, canDeleteNetwork, canCreateService, canDeleteService };
+  return { canCreateNetwork, canUpdateNetwork, canDeleteNetwork, canCreateService, canUpdateService, canDeleteService };
 }
 
 export function useNetworkPermissions(
@@ -512,7 +579,7 @@ export function useDeleteNetwork(
 export interface CreateNetworkServiceInput {
   name: string;
   matchLabels: Record<string, string>;
-  ports: { name: string; port: number; protocol: 'TCP' | 'UDP' }[];
+  ports: { name: string; port: number; protocol: 'TCP' | 'UDP'; appProtocol?: string }[];
 }
 
 async function createNetworkService(
@@ -554,6 +621,46 @@ export function useCreateNetworkService(
   return useMutation({
     mutationFn: (input: CreateNetworkServiceInput) =>
       createNetworkService(projectId as string, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'networkServices', projectId] });
+    },
+  });
+}
+
+export interface UpdateNetworkServiceInput {
+  service: NetworkService;
+  matchLabels: Record<string, string>;
+  ports: CreateNetworkServiceInput['ports'];
+}
+
+async function updateNetworkService(projectId: string, input: UpdateNetworkServiceInput): Promise<void> {
+  const { service } = input;
+  const res = await fetch(`${getProjectScopedBase(projectId)}${NETWORKSERVICES_PATH}/${encodeURIComponent(service.name)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json-patch+json', Accept: 'application/json' },
+    body: JSON.stringify([
+      { op: 'replace', path: '/spec/networkInterfaces/selector', value: { matchLabels: input.matchLabels } },
+      {
+        op: 'replace',
+        path: '/spec/ports',
+        value: input.ports.map((p) => ({
+          name: p.name,
+          port: p.port,
+          protocol: p.protocol,
+          ...(p.appProtocol ? { appProtocol: p.appProtocol } : {}),
+        })),
+      },
+    ]),
+  });
+  if (!res.ok) throw await toApiError(res, `Request failed (${res.status}): update service ${service.name}`);
+}
+
+export function useUpdateNetworkService(
+  projectId: string | undefined
+): UseMutationResult<void, ApiError, UpdateNetworkServiceInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateNetworkServiceInput) => updateNetworkService(projectId as string, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'networkServices', projectId] });
     },

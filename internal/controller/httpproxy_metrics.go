@@ -307,13 +307,17 @@ type httpProxyFleetCollector struct {
 	mu       sync.Mutex
 	clusters map[multicluster.ClusterName]cluster.Cluster
 
+	recentWindow atomic.Int64
+
 	totalDesc        *prometheus.Desc
 	unprogrammedDesc *prometheus.Desc
 	oldestDesc       *prometheus.Desc
+	recentDesc       *prometheus.Desc
+	oldestRecentDesc *prometheus.Desc
 }
 
 func newHTTPProxyFleetCollector(now func() time.Time) *httpProxyFleetCollector {
-	return &httpProxyFleetCollector{
+	c := &httpProxyFleetCollector{
 		now:      now,
 		clusters: map[multicluster.ClusterName]cluster.Cluster{},
 		totalDesc: prometheus.NewDesc(
@@ -331,7 +335,22 @@ func newHTTPProxyFleetCollector(now func() time.Time) *httpProxyFleetCollector {
 			"Seconds the longest-unprogrammed HTTPProxy has been not Programmed, by Programmed condition reason.",
 			[]string{metricLabelReason}, nil,
 		),
+		recentDesc: prometheus.NewDesc(
+			"nso_httpproxy_recent_unprogrammed",
+			"HTTPProxies not Programmed at their current generation that became so within the recent window, by Programmed condition reason.",
+			[]string{metricLabelReason}, nil,
+		),
+		oldestRecentDesc: prometheus.NewDesc(
+			"nso_httpproxy_oldest_recent_unprogrammed_seconds",
+			"Seconds the longest-unprogrammed HTTPProxy within the recent window has been not Programmed, by Programmed condition reason.",
+			[]string{metricLabelReason}, nil,
+		),
 	}
+	return c
+}
+
+func (c *httpProxyFleetCollector) setRecentWindow(window time.Duration) {
+	c.recentWindow.Store(int64(window))
 }
 
 func (c *httpProxyFleetCollector) Start(ctx context.Context) error {
@@ -361,6 +380,8 @@ func (c *httpProxyFleetCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.totalDesc
 	ch <- c.unprogrammedDesc
 	ch <- c.oldestDesc
+	ch <- c.recentDesc
+	ch <- c.oldestRecentDesc
 }
 
 func (c *httpProxyFleetCollector) Collect(ch chan<- prometheus.Metric) {
@@ -382,6 +403,9 @@ func (c *httpProxyFleetCollector) Collect(ch chan<- prometheus.Metric) {
 	total := 0
 	counts := map[string]int{networkingv1alpha.HTTPProxyReasonPending: 0}
 	oldest := map[string]time.Time{networkingv1alpha.HTTPProxyReasonPending: now}
+	recentWindow := time.Duration(c.recentWindow.Load())
+	recentCounts := map[string]int{networkingv1alpha.HTTPProxyReasonPending: 0}
+	oldestRecent := map[string]time.Time{networkingv1alpha.HTTPProxyReasonPending: now}
 	live := map[httpProxyKey]struct{}{}
 	complete := true
 
@@ -407,6 +431,13 @@ func (c *httpProxyFleetCollector) Collect(ch chan<- prometheus.Metric) {
 			if o, ok := oldest[reason]; !ok || since.Before(o) || counts[reason] == 1 {
 				oldest[reason] = since
 			}
+			if now.Sub(since) > recentWindow {
+				continue
+			}
+			recentCounts[reason]++
+			if o, ok := oldestRecent[reason]; !ok || since.Before(o) || recentCounts[reason] == 1 {
+				oldestRecent[reason] = since
+			}
 		}
 	}
 
@@ -418,5 +449,11 @@ func (c *httpProxyFleetCollector) Collect(ch chan<- prometheus.Metric) {
 	for reason, n := range counts {
 		ch <- prometheus.MustNewConstMetric(c.unprogrammedDesc, prometheus.GaugeValue, float64(n), reason)
 		ch <- prometheus.MustNewConstMetric(c.oldestDesc, prometheus.GaugeValue, max(0, now.Sub(oldest[reason]).Seconds()), reason)
+		recentOldest := now
+		if o, ok := oldestRecent[reason]; ok {
+			recentOldest = o
+		}
+		ch <- prometheus.MustNewConstMetric(c.recentDesc, prometheus.GaugeValue, float64(recentCounts[reason]), reason)
+		ch <- prometheus.MustNewConstMetric(c.oldestRecentDesc, prometheus.GaugeValue, max(0, now.Sub(recentOldest).Seconds()), reason)
 	}
 }

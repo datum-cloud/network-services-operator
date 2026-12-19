@@ -317,6 +317,26 @@ var catalog = []ReasonInfo{
 		Skill: SkillBackendNotReachable,
 	},
 	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendHostnameMissing,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeAllTraffic,
+		Explanation: "An HTTPS origin on this load balancer has no hostname to check its certificate " +
+			"against, so Datum cannot connect to it securely and requests sent to that origin fail.",
+		Remediation: "Set tls.hostname on the backend to the name the origin's certificate is issued for.",
+		Skill:       SkillBackendNotReachable,
+	},
+	{
+		Reason:        networkingv1alpha.HTTPProxyReasonBackendPortNotFound,
+		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeAllTraffic,
+		Explanation: "An origin on this load balancer names a port its endpoints do not serve, so " +
+			"requests sent to that origin fail.",
+		Remediation: "Point the backend at a port the origin listens on.",
+		Skill:       SkillBackendNotReachable,
+	},
+	{
 		Reason:        networkingv1alpha.HTTPProxyReasonBackendSettingsNotApplied,
 		ConditionType: networkingv1alpha.HTTPProxyConditionProgrammed,
 		Actionability: ActionabilityUser,
@@ -718,6 +738,17 @@ var domainCatalog = []ReasonInfo{
 		Explanation:   "The record proving you own this domain is there, but its value is not the one Datum asked for.",
 		Remediation: "Replace the value with the one the domain gives, exactly — no added quotes " +
 			"and no trailing spaces. If you have an older record from a previous attempt, remove it.",
+		Skill: SkillDomainVerification,
+	},
+	{
+		Reason:        networkingv1alpha.DomainReasonAddressNotPublic,
+		ConditionType: networkingv1alpha.DomainConditionVerified,
+		Actionability: ActionabilityUser,
+		Scope:         ScopeOneHostname,
+		Explanation: "Datum did not fetch the HTTP token, because the token URL, or a redirect it " +
+			"returned, leads to a private or other non-public address.",
+		Remediation: "Serve the token from a public address, and keep any redirect from it on public " +
+			"addresses. If the site is reachable only privately, verify with the DNS record instead.",
 		Skill: SkillDomainVerification,
 	},
 	{

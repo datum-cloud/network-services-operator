@@ -32,6 +32,7 @@ var ensureEntitlement = plugincli.EnsureNetworkingEntitlement
 
 func Command() *cobra.Command {
 	util.SetBrand(Brand)
+	util.SetVersion(Version)
 
 	root := plugincli.NewRoot("network", short, func(cmd *cobra.Command) error {
 		return ensureEntitlement(cmd.Context(), plugincli.ProjectFromCmd(cmd), cmd.InOrStdin(), cmd.ErrOrStderr())

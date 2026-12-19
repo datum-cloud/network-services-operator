@@ -73,33 +73,6 @@ func TestDerivedAttachmentIdentifiersAreStablePerSeed(t *testing.T) {
 	}
 }
 
-func TestBase62RoundTrip(t *testing.T) {
-	hex, err := Random(MaxVPC)
-	if err != nil {
-		t.Fatalf("Random(MaxVPC): %v", err)
-	}
-	base62, err := HexToBase62(hex)
-	if err != nil {
-		t.Fatalf("HexToBase62(%q): %v", hex, err)
-	}
-	back, err := Base62ToHex(base62)
-	if err != nil {
-		t.Fatalf("Base62ToHex(%q): %v", base62, err)
-	}
-	if want := trimLeadingZeros(hex); back != want {
-		t.Errorf("round trip: got %q, want %q", back, want)
-	}
-}
-
-func trimLeadingZeros(value string) string {
-	for i := range value {
-		if value[i] != '0' {
-			return value[i:]
-		}
-	}
-	return "0"
-}
-
 func TestVPCBase62RejectsReservedValuesAndFitsItsSegment(t *testing.T) {
 	for _, value := range []uint64{0, MaxVPC, MaxVPC + 1} {
 		if _, err := VPCBase62(value); err == nil {

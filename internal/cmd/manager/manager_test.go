@@ -70,6 +70,7 @@ var reconcilerControllerNames = map[string]string{
 	"NetworkPresenceSyncReconciler":                "networkpresencesync",
 	"NetworkReconciler":                            "network",
 	"NetworkServiceReconciler":                     "networkservice",
+	"PolicyTargetOwnerReconciler":                  "policy-target-owner",
 	"NetworkLoadBalancerRouteReconciler":           "networkloadbalancerroute",
 	"NetworkLoadBalancerBackendHealthReconciler":   "networkloadbalancerbackendhealth",
 	"NetworkLoadBalancerCellIntentReconciler":      "networkloadbalancercellintent",

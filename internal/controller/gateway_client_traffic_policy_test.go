@@ -191,8 +191,8 @@ var envoyGatewayCRDDir = filepath.Join("..", "..", "config", "tools", "envoy-gat
 	"gateway-helm-v0.0.0-latest", "gateway-helm", "crds", "generated")
 
 // startDownstreamEnv starts an API server with the given CRDs and returns a
-// client that knows the Gateway API and Envoy Gateway types.
-func startDownstreamEnv(t *testing.T, crdPaths []string) client.Client {
+// client that knows the Gateway API, Envoy Gateway and NSO types.
+func startDownstreamEnv(t *testing.T, crdPaths []string) client.WithWatch {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS unset; run via `make test` to exercise envtest")
@@ -206,7 +206,8 @@ func startDownstreamEnv(t *testing.T, crdPaths []string) client.Client {
 	require.NoError(t, clientgoscheme.AddToScheme(s))
 	require.NoError(t, gatewayv1.Install(s))
 	require.NoError(t, envoygatewayv1alpha1.AddToScheme(s))
-	cl, err := client.New(cfg, client.Options{Scheme: s})
+	require.NoError(t, networkingv1alpha.AddToScheme(s))
+	cl, err := client.NewWithWatch(cfg, client.Options{Scheme: s})
 	require.NoError(t, err)
 	return cl
 }

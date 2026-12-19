@@ -39,6 +39,8 @@ type DomainSpec struct {
 	DomainName string `json:"domainName"`
 
 	// DesiredRegistrationRefreshAttempt is the desired time of the next registration refresh attempt.
+	// A requested refresh runs no sooner than 5 minutes after the previous refresh attempt; an
+	// earlier request is held until then.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:XValidation:message="must be at least 5m after the previous desiredRegistrationRefreshAttempt when changed",rule="oldSelf == null || self == null || self == oldSelf || self >= oldSelf + duration('5m')"
 	DesiredRegistrationRefreshAttempt *metav1.Time `json:"desiredRegistrationRefreshAttempt,omitempty"`
@@ -101,6 +103,11 @@ const (
 	// DomainReasonVerificationInternalError indicates that an internal error
 	// was encountered during verification.
 	DomainReasonVerificationInternalError = "InternalError"
+
+	// DomainReasonAddressNotPublic indicates that the HTTP token URL, or a
+	// redirect it returned, led to a non-public address, which verification
+	// refuses to connect to.
+	DomainReasonAddressNotPublic = "AddressNotPublic"
 
 	// DomainReasonVerified indicates domain ownership has been successfully
 	// verified

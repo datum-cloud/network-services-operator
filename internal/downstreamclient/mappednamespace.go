@@ -240,17 +240,16 @@ func (c *mappedNamespaceResourceStrategy) DeleteAnchorForObject(
 		return fmt.Errorf("failed to get downstream object metadata: %w", err)
 	}
 
-	downstreamClient := c.GetClient()
-
-	var configMap corev1.ConfigMap
-	if err := downstreamClient.Get(ctx, client.ObjectKey{Namespace: downstreamObjectMeta.Namespace, Name: anchorName}, &configMap); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("failed listing configmaps: %w", err)
+	anchor := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: downstreamObjectMeta.Namespace,
+			Name:      anchorName,
+		},
 	}
-
-	return downstreamClient.Delete(ctx, &configMap)
+	if err := c.GetClient().Delete(ctx, anchor); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("failed deleting anchor configmap: %w", err)
+	}
+	return nil
 }
 
 var _ client.Client = &mappedNamespaceClient{}

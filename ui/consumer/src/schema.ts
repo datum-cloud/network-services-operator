@@ -237,6 +237,7 @@ export const networkServicePortSchema = z.object({
   name: z.string(),
   port: z.number(),
   protocol: z.string().optional(),
+  appProtocol: z.string().optional(),
 });
 
 export type NetworkServicePort = z.infer<typeof networkServicePortSchema>;
@@ -375,6 +376,23 @@ export const networkLoadBalancerListenerSchema = z.object({
 
 export type NetworkLoadBalancerListener = z.infer<typeof networkLoadBalancerListenerSchema>;
 
+export const networkLoadBalancerAddressStatusSchema = z.object({
+  family: z.string(),
+  value: z.string().optional(),
+  conditions: z
+    .array(
+      z.object({
+        type: z.string(),
+        status: z.enum(['True', 'False', 'Unknown']),
+        reason: z.string().optional(),
+        message: z.string().optional(),
+      })
+    )
+    .default([]),
+});
+
+export type NetworkLoadBalancerAddressStatus = z.infer<typeof networkLoadBalancerAddressStatusSchema>;
+
 export const networkLoadBalancerEndpointSchema = z.object({
   requestName: z.string(),
   location: z.string(),
@@ -382,6 +400,8 @@ export const networkLoadBalancerEndpointSchema = z.object({
   hostname: z.string().optional(),
   /** Allocated addresses only; a family still pending has no value and is left out. */
   addresses: z.array(z.object({ family: z.string(), value: z.string() })).default([]),
+  /** Every requested family, allocated or not, with its Allocated condition. */
+  addressStatuses: z.array(networkLoadBalancerAddressStatusSchema).optional(),
 });
 
 export type NetworkLoadBalancerEndpoint = z.infer<typeof networkLoadBalancerEndpointSchema>;
@@ -395,6 +415,10 @@ export const networkLoadBalancerResourceSchema = z.object({
   listeners: z.array(networkLoadBalancerListenerSchema).default([]),
   /** spec.exposure.addresses names, in order, for JSON Patch paths. */
   addressNames: z.array(z.string()).optional(),
+  /** spec.exposure.addresses[].families, keyed by address name. */
+  addressFamilies: z.record(z.string(), z.array(z.enum(['IPv4', 'IPv6']))).optional(),
+  /** Address requests more than one spec.listeners entry references, counting listeners the portal skips. */
+  sharedAddressNames: z.array(z.string()).optional(),
   endpoints: z.array(networkLoadBalancerEndpointSchema).default([]),
   readyStatus: z.enum(['True', 'False', 'Unknown']),
   readyReason: z.string().optional(),
@@ -460,4 +484,24 @@ export function nlbReadyStatusToLabel(status: NetworkReadyStatus, reason: string
   if (status === 'True') return 'Ready';
   if (status === 'False') return (reason && NLB_READY_REASON_COPY[reason]) ?? reason ?? 'Not ready';
   return 'Unknown';
+}
+
+export const connectClientSchema = z.object({
+  uid: z.string(),
+  bindingName: z.string(),
+  connectorName: z.string(),
+  addressRange: z.string().optional(),
+  region: z.string().optional(),
+  authorized: z.boolean(),
+  authorizedSince: z.coerce.date().optional(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export type ConnectClient = z.infer<typeof connectClientSchema>;
+
+export function connectReasonToLabel(reason: string | undefined): string {
+  if (!reason) return 'Waiting for authorization';
+  const words = reason.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }

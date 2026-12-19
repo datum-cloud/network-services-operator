@@ -412,6 +412,7 @@ func (r *HTTPProxyReconciler) Reconcile(ctx context.Context, req mcreconcile.Req
 	}
 
 	applyRouteRefNotPermitted(httpRoute, programmedCondition)
+	applyRouteBackendConfigError(httpRoute, programmedCondition)
 	recheckBackendAddresses := r.applyBackendAddressNotPublic(ctx, &httpProxy, programmedCondition)
 	if err := r.applyBackendSettingsNotApplied(ctx, cl.GetClient(), string(req.ClusterName), httpRoute, gateway.Name, programmedCondition); err != nil {
 		return ctrl.Result{}, err
@@ -735,6 +736,9 @@ func (r *HTTPProxyReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	}
 	if r.backendAddresses == nil {
 		r.backendAddresses = newBackendAddressObserver()
+	}
+	if window := r.Config.HTTPProxy.RecentUnprogrammedWindow; window != nil {
+		httpProxyFleet.setRecentWindow(window.Duration)
 	}
 	if err := mgr.Add(httpProxyFleet); err != nil {
 		return fmt.Errorf("failed to add httpproxy metrics collector: %w", err)

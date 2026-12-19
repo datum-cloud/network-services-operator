@@ -113,7 +113,7 @@ func (o *backendAddressObserver) lookup(ctx context.Context, host string) (nonPu
 			continue
 		}
 		addr = addr.Unmap()
-		if r, refused := addressrange.RefusedAtEdge(addr); refused {
+		if r, refused := addressrange.Refused(addr); refused {
 			return nonPublicAnswer{addr: addr, addrRange: r}, true, nil
 		}
 	}
@@ -238,5 +238,31 @@ func applyRouteRefNotPermitted(route *gatewayv1.HTTPRoute, programmedCondition *
 		programmedCondition.Message = sanitizeConditionMessage(
 			"An instance backend's address is not public, so the edge refuses to connect to it: " + detail + ".")
 		return
+	}
+}
+
+func applyRouteBackendConfigError(route *gatewayv1.HTTPRoute, programmedCondition *metav1.Condition) {
+	if programmedCondition.Status != metav1.ConditionTrue {
+		return
+	}
+	for _, parent := range route.Status.Parents {
+		c := apimeta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+		if c == nil || c.Status != metav1.ConditionFalse || c.ObservedGeneration != route.Generation {
+			continue
+		}
+		switch c.Reason {
+		case routeReasonBackendHostnameMissing:
+			programmedCondition.Status = metav1.ConditionFalse
+			programmedCondition.Reason = networkingv1alpha.HTTPProxyReasonBackendHostnameMissing
+			programmedCondition.Message = "An HTTPS backend has no hostname to verify its certificate against, " +
+				"so the edge cannot connect to it. Set tls.hostname on the backend."
+			return
+		case routeReasonPortNotFound:
+			programmedCondition.Status = metav1.ConditionFalse
+			programmedCondition.Reason = networkingv1alpha.HTTPProxyReasonBackendPortNotFound
+			programmedCondition.Message = "A backend's port is not one its endpoints serve, so requests to it fail. " +
+				"Point the backend at a port the endpoint listens on."
+			return
+		}
 	}
 }

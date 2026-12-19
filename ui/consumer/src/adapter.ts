@@ -1,4 +1,5 @@
 import type {
+  ConnectClient,
   HTTPProxy,
   IPAMMode,
   IPFamily,
@@ -252,6 +253,7 @@ interface RawNetworkServicePort {
   name?: string;
   port?: number;
   protocol?: string;
+  appProtocol?: string;
 }
 
 interface RawNetworkServiceLocationStatus {
@@ -328,6 +330,7 @@ export function toNetworkService(raw: RawNetworkService): NetworkService {
       name: p.name ?? '',
       port: p.port ?? 0,
       protocol: p.protocol,
+      appProtocol: p.appProtocol,
     })),
     summary: {
       locations: raw.status?.summary?.locations ?? 0,
@@ -419,7 +422,7 @@ interface RawNetworkLoadBalancerListener {
 
 interface RawNetworkLoadBalancerSpec {
   networkRef?: { name?: string };
-  exposure?: { addresses?: { name?: string }[] };
+  exposure?: { addresses?: { name?: string; families?: string[] }[] };
   listeners?: RawNetworkLoadBalancerListener[];
 }
 
@@ -427,7 +430,7 @@ interface RawNetworkLoadBalancerEndpointStatus {
   requestName?: string;
   location?: string;
   canonicalHostname?: string;
-  addresses?: { family?: string; value?: string }[];
+  addresses?: { family?: string; value?: string; conditions?: RawCondition[] }[];
 }
 
 interface RawNetworkLoadBalancerStatus {
@@ -446,6 +449,14 @@ export interface RawNetworkLoadBalancerList {
 }
 
 const NLB_PROTOCOLS: readonly NlbProtocol[] = ['TCP', 'UDP', 'TLS'];
+
+function sharedAddressNames(listeners: RawNetworkLoadBalancerListener[] | undefined): string[] {
+  const counts = new Map<string, number>();
+  for (const ref of (listeners ?? []).flatMap((l) => l.addressRefs ?? [])) {
+    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count > 1).map(([name]) => name);
+}
 
 function toNetworkLoadBalancerListeners(
   listeners: RawNetworkLoadBalancerListener[] | undefined
@@ -476,7 +487,14 @@ export function toNetworkLoadBalancer(raw: RawNetworkLoadBalancer): NetworkLoadB
     createdAt: raw.metadata?.creationTimestamp ? new Date(raw.metadata.creationTimestamp) : new Date(),
     networkName: raw.spec?.networkRef?.name,
     listeners: toNetworkLoadBalancerListeners(raw.spec?.listeners),
+    sharedAddressNames: sharedAddressNames(raw.spec?.listeners),
     addressNames: (raw.spec?.exposure?.addresses ?? []).map((a) => a.name ?? ''),
+    addressFamilies: Object.fromEntries(
+      (raw.spec?.exposure?.addresses ?? []).map((a) => [
+        a.name ?? '',
+        (a.families ?? []).filter((f): f is 'IPv4' | 'IPv6' => f === 'IPv4' || f === 'IPv6'),
+      ])
+    ),
     endpoints: (raw.status?.endpoints ?? []).map((e) => ({
       requestName: e.requestName ?? '',
       location: e.location ?? '',
@@ -484,6 +502,16 @@ export function toNetworkLoadBalancer(raw: RawNetworkLoadBalancer): NetworkLoadB
       addresses: (e.addresses ?? []).flatMap((a) =>
         a.value ? [{ family: a.family ?? '', value: a.value }] : []
       ),
+      addressStatuses: (e.addresses ?? []).map((a) => ({
+        family: a.family ?? '',
+        value: a.value || undefined,
+        conditions: (a.conditions ?? []).map((c) => ({
+          type: c.type ?? '',
+          status: c.status ?? 'Unknown',
+          reason: c.reason,
+          message: c.message,
+        })),
+      })),
     })),
     readyStatus,
     readyReason: ready?.reason,
@@ -574,4 +602,84 @@ export function toNetworkLoadBalancerRoute(raw: RawNetworkLoadBalancerRoute): Ne
 /** Same rule as toNetworkList: one being deleted is left out. */
 export function toNetworkLoadBalancerRouteList(items: RawNetworkLoadBalancerRoute[]): NetworkLoadBalancerRoute[] {
   return items.filter((item) => !item.metadata?.deletionTimestamp).map(toNetworkLoadBalancerRoute);
+}
+
+interface RawStatusWithConditions {
+  conditions?: RawCondition[];
+}
+
+export interface RawServiceEntitlement {
+  spec?: { serviceRef?: { name?: string } };
+  status?: { phase?: string; serviceName?: string };
+}
+
+export function hasActiveEntitlement(items: RawServiceEntitlement[], serviceName: string): boolean {
+  return items.some(
+    (item) =>
+      item.status?.phase === 'Active' &&
+      (item.status?.serviceName === serviceName || item.spec?.serviceRef?.name === serviceName)
+  );
+}
+
+export interface RawConnectNetworkBinding {
+  metadata?: RawObjectMeta;
+  spec?: { networkRef?: string; connectorRef?: string; gatewayRef?: string };
+  status?: RawStatusWithConditions & {
+    networkPlan?: { expectedPrefix?: string };
+    selectedPlacementRef?: string;
+  };
+}
+
+export interface RawConnector {
+  metadata?: RawObjectMeta;
+  status?: RawStatusWithConditions;
+}
+
+export interface RawConnectGatewayPlacement {
+  metadata?: RawObjectMeta;
+  spec?: { locationRef?: string };
+  status?: RawStatusWithConditions & { metro?: string };
+}
+
+function placementRegion(placement: RawConnectGatewayPlacement | undefined): string | undefined {
+  return (
+    placement?.spec?.locationRef ??
+    placement?.metadata?.labels?.['topology.datum.net/location'] ??
+    placement?.status?.metro
+  );
+}
+
+export function toConnectClients(
+  networkName: string,
+  bindings: RawConnectNetworkBinding[],
+  connectors: RawConnector[],
+  placements: RawConnectGatewayPlacement[]
+): ConnectClient[] {
+  const connectorsByName = new Map(connectors.map((c) => [c.metadata?.name, c]));
+  const placementsByName = new Map(placements.map((p) => [p.metadata?.name, p]));
+
+  return bindings
+    .filter((b) => !b.metadata?.deletionTimestamp && b.spec?.networkRef === networkName)
+    .map((binding) => {
+      const connectorName = binding.spec?.connectorRef ?? binding.metadata?.name ?? '';
+      const ready = findReadyCondition(binding.status?.conditions ?? []);
+      const connectorReady = findReadyCondition(connectorsByName.get(connectorName)?.status?.conditions ?? []);
+      const blocker = ready?.status !== 'True' ? ready : connectorReady?.status === 'False' ? connectorReady : undefined;
+      const authorized = ready?.status === 'True' && !blocker;
+      const placementRef = binding.status?.selectedPlacementRef;
+
+      return {
+        uid: binding.metadata?.uid ?? binding.metadata?.name ?? '',
+        bindingName: binding.metadata?.name ?? '',
+        connectorName,
+        addressRange: binding.status?.networkPlan?.expectedPrefix,
+        region: placementRef ? placementRegion(placementsByName.get(placementRef)) : undefined,
+        authorized,
+        authorizedSince:
+          authorized && ready?.lastTransitionTime ? new Date(ready.lastTransitionTime) : undefined,
+        reason: authorized ? undefined : blocker?.reason,
+        message: authorized ? undefined : blocker?.message,
+      };
+    })
+    .sort((a, b) => a.connectorName.localeCompare(b.connectorName));
 }

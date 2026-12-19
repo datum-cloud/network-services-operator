@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	envoygatewayv1alpha1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1067,7 +1068,7 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 
 		resources[gvkKey(gvk)] = resource
 
-		upstreamWatchObj := newUnstructuredForGVK(gvk)
+		upstreamWatchObj := upstreamWatchObject(gvk)
 
 		builder = builder.Watches(upstreamWatchObj, typedEnqueueRequestForGVK(gvk, selector))
 
@@ -1109,6 +1110,25 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 	}
 
 	return builder.Named(gatewayResourceReplicatorControllerName).Complete(r)
+}
+
+var sharedTypedInformers = map[schema.GroupVersionKind]func() client.Object{
+	networkingv1alpha.GroupVersion.WithKind(KindHTTPProxy):               func() client.Object { return &networkingv1alpha.HTTPProxy{} },
+	networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy): func() client.Object { return &networkingv1alpha.TrafficProtectionPolicy{} },
+	networkingv1alpha.GroupVersion.WithKind(KindNetwork):                 func() client.Object { return &networkingv1alpha.Network{} },
+	networkingv1alpha.GroupVersion.WithKind(KindNetworkContext):          func() client.Object { return &networkingv1alpha.NetworkContext{} },
+	networkingv1alpha.GroupVersion.WithKind(KindSubnet):                  func() client.Object { return &networkingv1alpha.Subnet{} },
+	networkingv1alpha1.GroupVersion.WithKind(KindConnector):              func() client.Object { return &networkingv1alpha1.Connector{} },
+	envoygatewayv1alpha1.GroupVersion.WithKind(envoygatewayv1alpha1.KindHTTPRouteFilter): func() client.Object {
+		return &envoygatewayv1alpha1.HTTPRouteFilter{}
+	},
+}
+
+func upstreamWatchObject(gvk schema.GroupVersionKind) client.Object {
+	if newTyped, ok := sharedTypedInformers[gvk]; ok {
+		return newTyped()
+	}
+	return newUnstructuredForGVK(gvk)
 }
 
 func newUnstructuredForGVK(gvk schema.GroupVersionKind) *unstructured.Unstructured {

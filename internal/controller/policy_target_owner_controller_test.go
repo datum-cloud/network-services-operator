@@ -4,19 +4,25 @@ package controller
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
@@ -92,10 +98,14 @@ func securityPolicyOwner(name, uid string) metav1.OwnerReference {
 	return metav1.OwnerReference{APIVersion: envoySecurityPolicyGVK.GroupVersion().String(), Kind: envoySecurityPolicyGVK.Kind, Name: name, UID: types.UID(uid)}
 }
 
+func tryReconcilePolicyOwners(cl client.Client) (ctrl.Result, error) {
+	r := &PolicyTargetOwnerReconciler{mgr: &fakeMockManager{cl: cl}}
+	return r.Reconcile(context.Background(), NamespaceReconcileRequest{Namespace: policyOwnerTestNamespace, ClusterName: "test"})
+}
+
 func reconcilePolicyOwners(t *testing.T, cl client.Client) {
 	t.Helper()
-	r := &PolicyTargetOwnerReconciler{mgr: &fakeMockManager{cl: cl}}
-	_, err := r.Reconcile(context.Background(), NamespaceReconcileRequest{Namespace: policyOwnerTestNamespace, ClusterName: "test"})
+	_, err := tryReconcilePolicyOwners(cl)
 	require.NoError(t, err)
 }
 
@@ -334,4 +344,122 @@ func TestPolicyTargetOwner_SkipsDownstreamNamespaces(t *testing.T) {
 	reconcilePolicyOwners(t, cl)
 
 	assert.Empty(t, getTPPOwners(t, cl, "web"))
+}
+
+var otherWriterOwner = metav1.OwnerReference{APIVersion: networkingv1alpha.GroupVersion.String(), Kind: KindHTTPProxy, Name: "web", UID: "proxy-uid"}
+
+type policyOwnerPatch func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error
+
+func interceptPolicyOwnerPatches(t *testing.T, cl client.WithWatch, kind schema.GroupVersionKind, patch policyOwnerPatch) client.Client {
+	t.Helper()
+	return interceptor.NewClient(cl, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+			got, err := apiutil.GVKForObject(obj, c.Scheme())
+			require.NoError(t, err)
+			if got != kind {
+				return c.Patch(ctx, obj, p, opts...)
+			}
+			return patch(ctx, c, obj, p, opts...)
+		},
+	})
+}
+
+func addOtherWriterOwner(t *testing.T, ctx context.Context, c client.Client, kind schema.GroupVersionKind, key client.ObjectKey) {
+	t.Helper()
+	current := newUnstructuredForGVK(kind)
+	require.NoError(t, c.Get(ctx, key, current))
+	current.SetOwnerReferences(append(current.GetOwnerReferences(), otherWriterOwner))
+	require.NoError(t, c.Update(ctx, current))
+}
+
+func getOwners(t *testing.T, cl client.Client, kind schema.GroupVersionKind, name string) []metav1.OwnerReference {
+	t.Helper()
+	obj := newUnstructuredForGVK(kind)
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: policyOwnerTestNamespace, Name: name}, obj))
+	return obj.GetOwnerReferences()
+}
+
+func TestPolicyTargetOwner_RequeuesOnConflictOnly(t *testing.T) {
+	timedOut := apierrors.NewTimeoutError("request did not complete within requested timeout - context deadline exceeded", 0)
+	tests := []struct {
+		kind   schema.GroupVersionKind
+		object string
+		owner  metav1.OwnerReference
+	}{
+		{networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy), "web", gatewayOwner("web", "gw-uid")},
+		{envoySecurityPolicyGVK, "web", gatewayOwner("web", "gw-uid")},
+		{secretGVK, "web-basic-auth", securityPolicyOwner("web", "web-uid")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.kind.Kind, func(t *testing.T) {
+			saves := 0
+			base := fake.NewClientBuilder().
+				WithScheme(policyOwnerTestScheme(t)).
+				WithObjects(
+					ownerTestGateway("web", "gw-uid"),
+					ownerTestTPP(nil, ownerTestTarget(KindGateway, "web")),
+					ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
+					ownerTestSecret("web-basic-auth"),
+				).
+				Build()
+			cl := interceptPolicyOwnerPatches(t, base, tt.kind, func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+				saves++
+				switch saves {
+				case 1:
+					return timedOut
+				case 2:
+					addOtherWriterOwner(t, ctx, c, tt.kind, client.ObjectKeyFromObject(obj))
+				}
+				return c.Patch(ctx, obj, p, opts...)
+			})
+
+			result, err := tryReconcilePolicyOwners(cl)
+
+			require.ErrorIs(t, err, timedOut, "a failed write stays a reconcile error")
+			assert.Zero(t, result)
+
+			result, err = tryReconcilePolicyOwners(cl)
+
+			require.NoError(t, err, "a write race is not a reconcile error")
+			assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race requeues after the fixed interval")
+
+			result, err = tryReconcilePolicyOwners(cl)
+
+			require.NoError(t, err)
+			assert.Zero(t, result, "the next reconcile finishes")
+			assert.Equal(t, []metav1.OwnerReference{otherWriterOwner, tt.owner}, getOwners(t, cl, tt.kind, tt.object), "the other writer's owner stays")
+		})
+	}
+}
+
+func TestPolicyTargetOwner_RequeuesOnConflictFromAnAPIServer(t *testing.T) {
+	base := startDownstreamEnv(t, append([]string{filepath.Join("..", "..", "config", "crd", "bases"), envoyGatewayCRDDir}, installedGatewayAPICRDPaths(t)...))
+	ctx := context.Background()
+	route := ownerTestRoute("web", "")
+	require.NoError(t, base.Create(ctx, route))
+	policy := ownerTestTPP(nil, ownerTestTarget(KindHTTPRoute, "web"))
+	policy.Spec.RuleSets = []networkingv1alpha.TrafficProtectionPolicyRuleSet{{Type: networkingv1alpha.TrafficProtectionPolicyOWASPCoreRuleSet}}
+	require.NoError(t, base.Create(ctx, policy))
+	kind := networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy)
+	raced := false
+	cl := interceptPolicyOwnerPatches(t, base, kind, func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+		if !raced {
+			raced = true
+			addOtherWriterOwner(t, ctx, c, kind, client.ObjectKeyFromObject(obj))
+		}
+		return c.Patch(ctx, obj, p, opts...)
+	})
+
+	result, err := tryReconcilePolicyOwners(cl)
+
+	require.NoError(t, err, "the API server's Conflict is not a reconcile error")
+	assert.Equal(t, conflictRequeueInterval, result.RequeueAfter, "the race requeues after the fixed interval")
+
+	result, err = tryReconcilePolicyOwners(cl)
+
+	require.NoError(t, err)
+	assert.Zero(t, result, "the next reconcile finishes")
+	routeOwner := metav1.OwnerReference{APIVersion: gatewayv1.GroupVersion.String(), Kind: KindHTTPRoute, Name: "web", UID: route.UID}
+	assert.Equal(t, []metav1.OwnerReference{otherWriterOwner, routeOwner}, getOwners(t, base, kind, policy.Name), "the other writer's owner stays")
 }

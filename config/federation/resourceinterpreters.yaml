@@ -42,7 +42,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -82,9 +89,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -93,10 +107,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -122,7 +136,7 @@ spec:
           end
           desiredObj.status.conditions = aggregateConditions(statusItems, function(s)
             return s.conditions
-          end)
+          end, desiredObj.status.conditions)
 
           local function listenerNamed(s, name)
             if s.listeners == nil then
@@ -151,6 +165,7 @@ spec:
             local base = firstWith(statusItems, function(s)
               return listenerNamed(s, name)
             end)
+            local before = listenerNamed(desiredObj.status, name) or {}
             listeners[#listeners + 1] = {
               name = name,
               supportedKinds = base.supportedKinds,
@@ -161,7 +176,7 @@ spec:
                   return nil
                 end
                 return l.conditions
-              end),
+              end, before.conditions),
             }
           end
           if #listeners > 0 then
@@ -222,7 +237,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -262,9 +284,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -273,10 +302,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -306,7 +335,7 @@ spec:
           return table.concat(parts, "|")
         end
 
-        local function aggregateKeyed(statusItems, field, refField)
+        local function aggregateKeyed(desiredObj, statusItems, field, refField)
           local function entryWithKey(s, key)
             if s[field] == nil then
               return nil
@@ -339,13 +368,14 @@ spec:
             end)
             local entry = { controllerName = base.controllerName }
             entry[refField] = base[refField]
+            local before = entryWithKey(desiredObj.status, key) or {}
             entry.conditions = aggregateConditions(statusItems, function(s)
               local e = entryWithKey(s, key)
               if e == nil then
                 return nil
               end
               return e.conditions
-            end)
+            end, before.conditions)
             out[#out + 1] = entry
           end
           return out
@@ -358,7 +388,7 @@ spec:
           if desiredObj.status == nil then
             desiredObj.status = {}
           end
-          local parents = aggregateKeyed(statusItems, "parents", "parentRef")
+          local parents = aggregateKeyed(desiredObj, statusItems, "parents", "parentRef")
           if #parents > 0 then
             desiredObj.status.parents = parents
           end
@@ -407,7 +437,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -447,9 +484,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -458,10 +502,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -491,7 +535,7 @@ spec:
           return table.concat(parts, "|")
         end
 
-        local function aggregateKeyed(statusItems, field, refField)
+        local function aggregateKeyed(desiredObj, statusItems, field, refField)
           local function entryWithKey(s, key)
             if s[field] == nil then
               return nil
@@ -524,13 +568,14 @@ spec:
             end)
             local entry = { controllerName = base.controllerName }
             entry[refField] = base[refField]
+            local before = entryWithKey(desiredObj.status, key) or {}
             entry.conditions = aggregateConditions(statusItems, function(s)
               local e = entryWithKey(s, key)
               if e == nil then
                 return nil
               end
               return e.conditions
-            end)
+            end, before.conditions)
             out[#out + 1] = entry
           end
           return out
@@ -543,7 +588,7 @@ spec:
           if desiredObj.status == nil then
             desiredObj.status = {}
           end
-          local ancestors = aggregateKeyed(statusItems, "ancestors", "ancestorRef")
+          local ancestors = aggregateKeyed(desiredObj, statusItems, "ancestors", "ancestorRef")
           if #ancestors > 0 then
             desiredObj.status.ancestors = ancestors
           end
@@ -592,7 +637,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -632,9 +684,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -643,10 +702,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -672,7 +731,7 @@ spec:
           end
           local conditions = aggregateConditions(statusItems, function(s)
             return s.conditions
-          end)
+          end, desiredObj.status.conditions)
           if #conditions > 0 then
             desiredObj.status.conditions = conditions
           end
@@ -721,7 +780,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -761,9 +827,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -772,10 +845,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -805,7 +878,7 @@ spec:
           return table.concat(parts, "|")
         end
 
-        local function aggregateKeyed(statusItems, field, refField)
+        local function aggregateKeyed(desiredObj, statusItems, field, refField)
           local function entryWithKey(s, key)
             if s[field] == nil then
               return nil
@@ -838,13 +911,14 @@ spec:
             end)
             local entry = { controllerName = base.controllerName }
             entry[refField] = base[refField]
+            local before = entryWithKey(desiredObj.status, key) or {}
             entry.conditions = aggregateConditions(statusItems, function(s)
               local e = entryWithKey(s, key)
               if e == nil then
                 return nil
               end
               return e.conditions
-            end)
+            end, before.conditions)
             out[#out + 1] = entry
           end
           return out
@@ -857,7 +931,7 @@ spec:
           if desiredObj.status == nil then
             desiredObj.status = {}
           end
-          local ancestors = aggregateKeyed(statusItems, "ancestors", "ancestorRef")
+          local ancestors = aggregateKeyed(desiredObj, statusItems, "ancestors", "ancestorRef")
           if #ancestors > 0 then
             desiredObj.status.ancestors = ancestors
           end
@@ -906,7 +980,14 @@ spec:
           return out
         end
 
-        local function aggregateCondition(statusItems, pick, typ)
+        local function countBefore(before, typ)
+          if before == nil or before.status ~= "True" or before.message == nil then
+            return nil
+          end
+          return tonumber(string.match(before.message, "^" .. typ .. " on (%d+) of %d+ clusters"))
+        end
+
+        local function aggregateCondition(statusItems, pick, typ, before)
           local total = #statusItems
           local waiting, falses = {}, {}
           local first, latest = nil, nil
@@ -946,9 +1027,16 @@ spec:
             end
             out.message = msg
           elseif #waiting > 0 then
-            out.status = "Unknown"
-            out.reason = "Pending"
-            out.message = "Waiting on " .. table.concat(waiting, ", ")
+            local ready, readyBefore = total - #waiting, countBefore(before, typ)
+            if readyBefore ~= nil and readyBefore > 0 and ready >= readyBefore then
+              out.status = "True"
+              out.reason = first.reason
+              out.message = typ .. " on " .. ready .. " of " .. total .. " clusters, waiting on " .. table.concat(waiting, ", ")
+            else
+              out.status = "Unknown"
+              out.reason = "Pending"
+              out.message = "Waiting on " .. table.concat(waiting, ", ")
+            end
           else
             out.status = "True"
             out.reason = first.reason
@@ -957,10 +1045,10 @@ spec:
           return out
         end
 
-        local function aggregateConditions(statusItems, pick)
+        local function aggregateConditions(statusItems, pick, before)
           local out = {}
           for _, typ in ipairs(typesOf(statusItems, pick)) do
-            out[#out + 1] = aggregateCondition(statusItems, pick, typ)
+            out[#out + 1] = aggregateCondition(statusItems, pick, typ, conditionByType(before, typ))
           end
           return out
         end
@@ -990,7 +1078,7 @@ spec:
           return table.concat(parts, "|")
         end
 
-        local function aggregateKeyed(statusItems, field, refField)
+        local function aggregateKeyed(desiredObj, statusItems, field, refField)
           local function entryWithKey(s, key)
             if s[field] == nil then
               return nil
@@ -1023,13 +1111,14 @@ spec:
             end)
             local entry = { controllerName = base.controllerName }
             entry[refField] = base[refField]
+            local before = entryWithKey(desiredObj.status, key) or {}
             entry.conditions = aggregateConditions(statusItems, function(s)
               local e = entryWithKey(s, key)
               if e == nil then
                 return nil
               end
               return e.conditions
-            end)
+            end, before.conditions)
             out[#out + 1] = entry
           end
           return out
@@ -1042,7 +1131,7 @@ spec:
           if desiredObj.status == nil then
             desiredObj.status = {}
           end
-          local ancestors = aggregateKeyed(statusItems, "ancestors", "ancestorRef")
+          local ancestors = aggregateKeyed(desiredObj, statusItems, "ancestors", "ancestorRef")
           if #ancestors > 0 then
             desiredObj.status.ancestors = ancestors
           end

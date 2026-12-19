@@ -38,7 +38,17 @@ has chosen but not yet dispatched to is not counted until its copy exists. If
 any placed cluster reports `False`, the hub reports `False` with that cluster's
 reason and names the cluster in the message. Otherwise the hub reports
 `Unknown` with reason `Pending` and names every cluster it is still waiting
-on. The set of placed clusters is the
+on.
+
+A cluster that joins does not take that readiness away. A condition that was
+already `True` stays `True` while at least as many clusters report it `True` as
+before, and its message names the clusters that have yet to report, for example
+`Programmed on 3 of 4 clusters, waiting on edge-d`. If a cluster that used to
+report goes silent the count drops, and the condition reads `Unknown`. A
+resource created while a placed cluster is silent has no earlier `True` to keep,
+so it waits for that cluster. Label a cluster only once it can report.
+
+The set of placed clusters is the
 set the propagation policy selects with `infra.datum.net/gateways=enabled`, so
 no cluster name appears in a script. To drain a cluster, remove that label
 from its hub `Cluster` object. `task test-federation-interpreters` runs every

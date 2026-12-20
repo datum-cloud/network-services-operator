@@ -107,7 +107,7 @@ func TestJoiningCluster(t *testing.T) {
 			obj = next(t, vm, rule, obj, a, b, c, silent)
 			expect(t, obj, "True", kept)
 			obj = next(t, vm, rule, obj, a, b, c, report("edge-d", 4, "Unknown"))
-			expect(t, obj, "True", kept)
+			expect(t, obj, "True", "TYPE on 3 of 4 clusters, not ready on edge-d")
 			obj = next(t, vm, rule, obj, a, b, c, report("edge-d", 4, "True"))
 			expect(t, obj, "True", "TYPE on 4 of 4 clusters")
 		})
@@ -121,17 +121,17 @@ func TestJoiningCluster(t *testing.T) {
 		})
 		t.Run(name+"/waits when an old cluster goes silent", func(t *testing.T) {
 			obj := next(t, vm, rule, start(t), a, item("edge-b", nil), c)
-			expect(t, obj, "Unknown", "Waiting on edge-b")
+			expect(t, obj, "Unknown", "TYPE on 2 of 3 clusters, waiting on edge-b")
 		})
 		t.Run(name+"/waits when an old cluster goes silent while one joins", func(t *testing.T) {
 			joining := next(t, vm, rule, start(t), a, b, c, silent)
 			obj := next(t, vm, rule, joining, a, item("edge-b", nil), c, silent)
-			expect(t, obj, "Unknown", "Waiting on edge-b, edge-d")
+			expect(t, obj, "Unknown", "TYPE on 2 of 4 clusters, waiting on edge-b, edge-d")
 		})
 		t.Run(name+"/keeps waiting when it was never ready", func(t *testing.T) {
 			obj := aggregate(t, vm, rule, desired(rule), []workv1alpha2.AggregatedStatusItem{a, b, c, silent})
-			expect(t, obj, "Unknown", "Waiting on edge-d")
-			expect(t, next(t, vm, rule, obj, a, b, c, silent), "Unknown", "Waiting on edge-d")
+			expect(t, obj, "Unknown", "TYPE on 3 of 4 clusters, waiting on edge-d")
+			expect(t, next(t, vm, rule, obj, a, b, c, silent), "Unknown", "TYPE on 3 of 4 clusters, waiting on edge-d")
 		})
 	}
 }

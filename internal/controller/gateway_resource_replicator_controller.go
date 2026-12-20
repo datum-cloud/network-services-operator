@@ -45,6 +45,7 @@ import (
 	"go.datum.net/network-services-operator/internal/config"
 	"go.datum.net/network-services-operator/internal/connectorbinding"
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
+	gatewaystatus "go.datum.net/network-services-operator/internal/gatewayapi/status"
 	"go.datum.net/network-services-operator/internal/util/finalizer"
 	"go.datum.net/network-services-operator/internal/util/status"
 )
@@ -261,6 +262,7 @@ type GatewayResourceReplicatorReconciler struct {
 	IPAM IPAMClientFactory
 
 	DownstreamCluster cluster.Cluster
+	FederationStatus  *gatewaystatus.SilentMemberResolver
 
 	resources map[string]replicationResource
 }
@@ -542,10 +544,12 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 	// controller (e.g. Envoy Gateway) writes acceptance conditions. Skip for
 	// types whose status is owned by NSO's own upstream controllers.
 	if !resource.replicationResourceConfig.skipUpstreamStatusSync {
-		if err := r.syncUpstreamStatus(ctx, resource, upstreamClient, upstreamObj, downstreamObjectMeta, downstreamStrategy); err != nil {
+		var statusRecheck time.Duration
+		if err := r.syncUpstreamStatus(ctx, resource, upstreamClient, upstreamObj, downstreamObjectMeta, downstreamStrategy, &statusRecheck); err != nil {
 			syncOutcome = syncOutcomeError
 			return ctrl.Result{}, err
 		}
+		result.RequeueAfter = earliestRequeue(result.RequeueAfter, statusRecheck)
 	}
 
 	return result, nil
@@ -744,6 +748,7 @@ func (r *GatewayResourceReplicatorReconciler) syncUpstreamStatus(
 	upstreamObj *unstructured.Unstructured,
 	downstreamMeta metav1.ObjectMeta,
 	downstreamStrategy downstreamclient.ResourceStrategy,
+	recheck *time.Duration,
 ) error {
 	logger := log.FromContext(ctx)
 	downstreamObj := &unstructured.Unstructured{}
@@ -764,6 +769,16 @@ func (r *GatewayResourceReplicatorReconciler) syncUpstreamStatus(
 	statusMap, ok := runtime.DeepCopyJSONValue(downstreamStatus).(map[string]any)
 	if !ok {
 		return fmt.Errorf("downstream status for %s/%s is not an object", downstreamMeta.Namespace, downstreamMeta.Name)
+	}
+
+	if r.FederationStatus != nil {
+		wait, err := r.FederationStatus.ResolveStatus(ctx, statusMap)
+		if err != nil {
+			return fmt.Errorf("resolve federation member status: %w", err)
+		}
+		if recheck != nil {
+			*recheck = wait
+		}
 	}
 
 	if resource.replicationResourceConfig.statusTransform != nil {

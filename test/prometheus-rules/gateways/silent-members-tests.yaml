@@ -1,0 +1,29 @@
+rule_files:
+  - silent-members-rules.yaml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'nso_federation_member_silent{member_cluster="us-west-2"}'
+        values: '1+0x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NSOFederationMemberSilent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: network-services
+              team: delivery
+              member_cluster: us-west-2
+            exp_annotations:
+              summary: "Federation member us-west-2 is not reporting Gateway status"
+              description: "Federation member us-west-2 has not reported status for any Gateway during the three-minute grace period. New Gateways, routes, and policies no longer wait for it. Restore its Gateway controller and status reporting."
+              runbook_url: "https://github.com/datum-cloud/network-services-operator/blob/main/docs/runbooks/gateway-readiness.md#nsofederationmembersilent"
+  - interval: 30s
+    input_series:
+      - series: 'nso_federation_member_silent{member_cluster="us-east-1"}'
+        values: '0+0x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NSOFederationMemberSilent
+        exp_alerts: []

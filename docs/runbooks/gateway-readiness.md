@@ -75,5 +75,15 @@ pointed away from Datum and the certificate could not renew.
 
 **Remediate.** As above.
 
+## NSOFederationMemberSilent
+
+**Meaning.** The named member reported no Gateway status during the three-minute grace period.
+
+**Impact.** New Gateway, route, and policy status does not wait for that member. Other members can report readiness.
+
+**Diagnose.** Check the Gateway controller and its work status on the named member. Compare its status with the reporting members.
+
+**Remediate.** Restore the member's Gateway controller and status reporting. Remove the member from Gateway placement to drain it.
+
 Both alerts stop after 7 days on a Gateway that was not ready at any point in them. From there
 `GatewayNeverProgrammed`, at severity `info`, records it and notifies no one.

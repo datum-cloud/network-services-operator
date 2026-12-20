@@ -5,7 +5,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -26,10 +25,7 @@ import (
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 )
 
-const (
-	policyTargetOwnerControllerName = "policy-target-owner"
-	basicAuthSecretSuffix           = "-basic-auth"
-)
+const policyTargetOwnerControllerName = "policy-target-owner"
 
 var envoySecurityPolicyGVK = schema.GroupVersionKind{Group: groupEnvoyGateway, Version: versionV1Alpha1, Kind: "SecurityPolicy"}
 
@@ -44,7 +40,6 @@ type policyTargetKey struct {
 
 // +kubebuilder:rbac:groups=networking.datumapis.com,resources=trafficprotectionpolicies,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=securitypolicies,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes,verbs=get;list;watch
 
 func (r *PolicyTargetOwnerReconciler) Reconcile(ctx context.Context, req NamespaceReconcileRequest) (ctrl.Result, error) {
@@ -83,11 +78,7 @@ func setPolicyOwners(ctx context.Context, c client.Client, namespace string) err
 	if err != nil {
 		return err
 	}
-	if err := ownSecurityPolicies(ctx, c, securityPolicies, targets); err != nil {
-		return err
-	}
-
-	return ownBasicAuthSecrets(ctx, c, namespace, securityPolicies)
+	return ownSecurityPolicies(ctx, c, securityPolicies, targets)
 }
 
 func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespace string, targets map[policyTargetKey]types.UID) error {
@@ -232,88 +223,6 @@ func targetOwnerReferences(existing []metav1.OwnerReference, refs []policyTarget
 	return owners
 }
 
-func basicAuthUsersSecret(policy *unstructured.Unstructured) (string, bool) {
-	spec, _ := policy.Object["spec"].(map[string]any)
-	users := mapField(mapField(spec, "basicAuth"), "users")
-	name, _ := users[jsonKeyName].(string)
-	if name != policy.GetName()+basicAuthSecretSuffix {
-		return "", false
-	}
-	if namespace, _ := users[jsonKeyNamespace].(string); namespace != "" && namespace != policy.GetNamespace() {
-		return "", false
-	}
-	return name, true
-}
-
-func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
-	gv, err := schema.ParseGroupVersion(owner.APIVersion)
-	return err == nil && gv.Group == envoySecurityPolicyGVK.Group && owner.Kind == envoySecurityPolicyGVK.Kind
-}
-
-func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string, policies []*unstructured.Unstructured) error {
-	byName := make(map[string]*unstructured.Unstructured, len(policies))
-	users := make(map[string][]*unstructured.Unstructured)
-	for _, policy := range policies {
-		byName[policy.GetName()] = policy
-		if secretName, ok := basicAuthUsersSecret(policy); ok {
-			users[secretName] = append(users[secretName], policy)
-		}
-	}
-	for _, list := range users {
-		sort.Slice(list, func(i, j int) bool { return list[i].GetName() < list[j].GetName() })
-	}
-
-	secrets := &unstructured.UnstructuredList{}
-	secrets.SetGroupVersionKind(secretGVK.GroupVersion().WithKind(secretGVK.Kind + "List"))
-	if err := c.List(ctx, secrets, client.InNamespace(namespace)); err != nil {
-		return fmt.Errorf("failed to list secrets: %w", err)
-	}
-	for i := range secrets.Items {
-		secret := &secrets.Items[i]
-		if !secret.GetDeletionTimestamp().IsZero() {
-			continue
-		}
-		owners := basicAuthSecretOwnerReferences(secret.GetOwnerReferences(), users[secret.GetName()], byName)
-		if err := patchOwnerReferences(ctx, c, secret, owners); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func basicAuthSecretOwnerReferences(existing []metav1.OwnerReference, users []*unstructured.Unstructured, policies map[string]*unstructured.Unstructured) []metav1.OwnerReference {
-	using := sets.New[types.UID]()
-	for _, policy := range users {
-		using.Insert(policy.GetUID())
-	}
-	held := sets.New[types.UID]()
-
-	owners := make([]metav1.OwnerReference, 0, len(existing)+len(users))
-	for _, owner := range existing {
-		if isSecurityPolicyOwner(owner) {
-			if policy, ok := policies[owner.Name]; ok && policy.GetUID() == owner.UID && !using.Has(owner.UID) {
-				continue
-			}
-			held.Insert(owner.UID)
-		}
-		owners = append(owners, owner)
-	}
-
-	for _, policy := range users {
-		if held.Has(policy.GetUID()) {
-			continue
-		}
-		owners = append(owners, metav1.OwnerReference{
-			APIVersion: envoySecurityPolicyGVK.GroupVersion().String(),
-			Kind:       envoySecurityPolicyGVK.Kind,
-			Name:       policy.GetName(),
-			UID:        policy.GetUID(),
-		})
-	}
-
-	return owners
-}
-
 func patchOwnerReferences(ctx context.Context, c client.Client, obj client.Object, owners []metav1.OwnerReference) error {
 	if equality.Semantic.DeepEqual(obj.GetOwnerReferences(), owners) {
 		return nil
@@ -338,7 +247,6 @@ func (r *PolicyTargetOwnerReconciler) SetupWithManager(mgr mcmanager.Manager) er
 		Watches(newUnstructuredForGVK(envoySecurityPolicyGVK), EnqueueRequestForObjectNamespace).
 		Watches(&gatewayv1.Gateway{}, EnqueueRequestForObjectNamespace).
 		Watches(&gatewayv1.HTTPRoute{}, EnqueueRequestForObjectNamespace).
-		Watches(newUnstructuredForGVK(secretGVK), EnqueueRequestForObjectNamespace).
 		Named(policyTargetOwnerControllerName).
 		Complete(r)
 }

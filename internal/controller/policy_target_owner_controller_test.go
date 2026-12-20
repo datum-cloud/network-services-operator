@@ -69,33 +69,21 @@ func ownerTestTarget(kind, name string) gatewayv1alpha2.LocalPolicyTargetReferen
 	}
 }
 
-func ownerTestSecurityPolicy(name, gatewayName, usersSecret string) *unstructured.Unstructured {
+func ownerTestSecurityPolicy(name, gatewayName string) *unstructured.Unstructured {
 	obj := newUnstructuredForGVK(envoySecurityPolicyGVK)
 	obj.SetNamespace(policyOwnerTestNamespace)
 	obj.SetName(name)
 	obj.SetUID(types.UID(name + "-uid"))
-	spec := map[string]any{
+	obj.Object["spec"] = map[string]any{
 		"targetRefs": []any{
 			map[string]any{"group": gatewayv1.GroupName, "kind": KindGateway, "name": gatewayName},
 		},
 	}
-	if usersSecret != "" {
-		spec["basicAuth"] = map[string]any{"users": map[string]any{"name": usersSecret}}
-	}
-	obj.Object["spec"] = spec
 	return obj
-}
-
-func ownerTestSecret(name string, owners ...metav1.OwnerReference) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: policyOwnerTestNamespace, Name: name, OwnerReferences: owners}}
 }
 
 func gatewayOwner(name, uid string) metav1.OwnerReference {
 	return metav1.OwnerReference{APIVersion: gatewayv1.GroupVersion.String(), Kind: KindGateway, Name: name, UID: types.UID(uid)}
-}
-
-func securityPolicyOwner(name, uid string) metav1.OwnerReference {
-	return metav1.OwnerReference{APIVersion: envoySecurityPolicyGVK.GroupVersion().String(), Kind: envoySecurityPolicyGVK.Kind, Name: name, UID: types.UID(uid)}
 }
 
 func tryReconcilePolicyOwners(cl client.Client) (ctrl.Result, error) {
@@ -121,13 +109,6 @@ func getSecurityPolicyOwners(t *testing.T, cl client.Client, name string) []meta
 	obj := newUnstructuredForGVK(envoySecurityPolicyGVK)
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: policyOwnerTestNamespace, Name: name}, obj))
 	return obj.GetOwnerReferences()
-}
-
-func getSecretOwners(t *testing.T, cl client.Client, name string) []metav1.OwnerReference {
-	t.Helper()
-	var secret corev1.Secret
-	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: policyOwnerTestNamespace, Name: name}, &secret))
-	return secret.OwnerReferences
 }
 
 func TestPolicyTargetOwner_TrafficProtectionPolicy(t *testing.T) {
@@ -236,79 +217,15 @@ func TestPolicyTargetOwner_AdoptsTargetCreatedLater(t *testing.T) {
 	assert.Equal(t, []metav1.OwnerReference{gatewayOwner("web", "gw-uid")}, getTPPOwners(t, cl, "web"))
 }
 
-func TestPolicyTargetOwner_BasicAuth(t *testing.T) {
-	newClient := func(t *testing.T, objects ...client.Object) client.Client {
-		return fake.NewClientBuilder().WithScheme(policyOwnerTestScheme(t)).WithObjects(objects...).Build()
-	}
+func TestPolicyTargetOwner_SecurityPolicyOwnedByItsGateway(t *testing.T) {
+	cl := fake.NewClientBuilder().
+		WithScheme(policyOwnerTestScheme(t)).
+		WithObjects(ownerTestGateway("web", "gw-uid"), ownerTestSecurityPolicy("web", "web")).
+		Build()
 
-	t.Run("security policy owned by its gateway and its secret owned by the policy", func(t *testing.T) {
-		cl := newClient(t,
-			ownerTestGateway("web", "gw-uid"),
-			ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
-			ownerTestSecret("web-basic-auth"),
-			ownerTestSecret("unrelated"),
-		)
+	reconcilePolicyOwners(t, cl)
 
-		reconcilePolicyOwners(t, cl)
-
-		assert.Equal(t, []metav1.OwnerReference{gatewayOwner("web", "gw-uid")}, getSecurityPolicyOwners(t, cl, "web"))
-		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("web", "web-uid")}, getSecretOwners(t, cl, "web-basic-auth"))
-		assert.Empty(t, getSecretOwners(t, cl, "unrelated"))
-	})
-
-	t.Run("secret survives a policy recreated under the same name", func(t *testing.T) {
-		cl := newClient(t,
-			ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
-			ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "previous-web-uid")),
-		)
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Contains(t, getSecretOwners(t, cl, "web-basic-auth"), securityPolicyOwner("web", "web-uid"), "the live policy using the secret must own it")
-	})
-
-	t.Run("secret of a deleted policy keeps its owner so it is collected", func(t *testing.T) {
-		cl := newClient(t, ownerTestSecret("old-basic-auth", securityPolicyOwner("old", "old-uid")))
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Equal(t, []metav1.OwnerReference{securityPolicyOwner("old", "old-uid")}, getSecretOwners(t, cl, "old-basic-auth"))
-	})
-
-	t.Run("secret released by a policy that stops using it", func(t *testing.T) {
-		cl := newClient(t,
-			ownerTestSecurityPolicy("web", "web", ""),
-			ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "web-uid")),
-		)
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Empty(t, getSecretOwners(t, cl, "web-basic-auth"))
-	})
-
-	t.Run("secret not named for the policy is not adopted", func(t *testing.T) {
-		cl := newClient(t,
-			ownerTestSecurityPolicy("a", "a", "shared-credentials"),
-			ownerTestSecurityPolicy("b", "b", "a-basic-auth"),
-			ownerTestSecret("shared-credentials"),
-			ownerTestSecret("a-basic-auth"),
-		)
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Empty(t, getSecretOwners(t, cl, "shared-credentials"))
-		assert.Empty(t, getSecretOwners(t, cl, "a-basic-auth"))
-	})
-
-	t.Run("secret in another namespace is not adopted", func(t *testing.T) {
-		policy := ownerTestSecurityPolicy("web", "web", "web-basic-auth")
-		policy.Object["spec"].(map[string]any)["basicAuth"] = map[string]any{"users": map[string]any{"name": "web-basic-auth", "namespace": "other"}}
-		cl := newClient(t, policy, ownerTestSecret("web-basic-auth"))
-
-		reconcilePolicyOwners(t, cl)
-
-		assert.Empty(t, getSecretOwners(t, cl, "web-basic-auth"))
-	})
+	assert.Equal(t, []metav1.OwnerReference{gatewayOwner("web", "gw-uid")}, getSecurityPolicyOwners(t, cl, "web"))
 }
 
 func TestPolicyTargetOwner_PolicyOutlivesOneOfTwoTargets(t *testing.T) {
@@ -388,7 +305,6 @@ func TestPolicyTargetOwner_RequeuesOnConflictOnly(t *testing.T) {
 	}{
 		{networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy), "web", gatewayOwner("web", "gw-uid")},
 		{envoySecurityPolicyGVK, "web", gatewayOwner("web", "gw-uid")},
-		{secretGVK, "web-basic-auth", securityPolicyOwner("web", "web-uid")},
 	}
 
 	for _, tt := range tests {
@@ -399,8 +315,7 @@ func TestPolicyTargetOwner_RequeuesOnConflictOnly(t *testing.T) {
 				WithObjects(
 					ownerTestGateway("web", "gw-uid"),
 					ownerTestTPP(nil, ownerTestTarget(KindGateway, "web")),
-					ownerTestSecurityPolicy("web", "web", "web-basic-auth"),
-					ownerTestSecret("web-basic-auth"),
+					ownerTestSecurityPolicy("web", "web"),
 				).
 				Build()
 			cl := interceptPolicyOwnerPatches(t, base, tt.kind, func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {

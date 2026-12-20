@@ -229,6 +229,10 @@ func TestGatewayDownstreamCertificateSolverReconciler(t *testing.T) {
 				}
 
 				assert.True(t, found, "expected HTTPRoute to have a rule matching the challenge path")
+
+				for _, rule := range httpRoute.Spec.Rules {
+					assert.Empty(t, rule.BackendRefs, "expected the solver route to answer from its filter and reference no Service")
+				}
 			},
 		},
 		{

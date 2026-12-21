@@ -288,7 +288,7 @@ KIND_VERSION ?= v0.33.0
 CHAINSAW_VERSION ?= v0.2.15
 
 # renovate: datasource=go depName=github.com/cert-manager/cmctl/v2
-CMCTL_VERSION ?= v2.6.2
+CMCTL_VERSION ?= v2.7.0
 
 # renovate: datasource=go depName=github.com/google/go-licenses
 GO_LICENSES_VERSION ?= v1.6.0

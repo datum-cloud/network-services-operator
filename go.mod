@@ -8,7 +8,7 @@ require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/alicebob/miniredis/v2 v2.35.0
 	github.com/cert-manager/cert-manager v1.17.4
-	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
+	github.com/cncf/xds/go v0.0.0-20261218164300-4d933fe32d2f
 	github.com/domainr/whois v0.1.0
 	github.com/envoyproxy/gateway v1.8.6
 	github.com/envoyproxy/gateway/test v0.0.0-20260617000843-7e4492d9a99e
@@ -59,6 +59,7 @@ require (
 )
 
 require (
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260209202127-80ab13bee0bf.1 // indirect
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
 	github.com/avast/retry-go/v4 v4.7.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect

@@ -265,7 +265,7 @@ func patchOwnerReferences(ctx context.Context, c client.Client, obj client.Objec
 	if err := c.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(fieldOwner(policyTargetOwnerControllerName))); err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("failed to set owners of %s/%s: %w", obj.GetNamespace(), obj.GetName(), err))
 	}
-	log.FromContext(ctx).Info("set policy owners", jsonKeyName, obj.GetName(), "owners", len(owners))
+	log.FromContext(ctx).Info("updated owner references", jsonKeyName, obj.GetName(), "owners", len(owners))
 	return nil
 }
 

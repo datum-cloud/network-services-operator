@@ -10,9 +10,10 @@
 #
 # The scenario checks the edge's real answers and the objects themselves:
 #
-#   1. An earlier release made the policy an owner of its Secret. When the
-#      operator starts, as after an upgrade, it removes that owner and keeps the
-#      Secret's other owner. A policy deleted and created again under the same
+#   1. An earlier release made the policy an owner of its Secret. One Secret
+#      also has its proxy as an owner, and one has only its policy. When the
+#      operator starts, as after an upgrade, it removes the policy owner and
+#      keeps the other owner. A policy deleted and created again under the same
 #      name then keeps its Secret. The new policy becomes Accepted, and the edge
 #      answers 401 with no credentials.
 #   2. The edge answers 401 with no credentials and 200 with valid ones.
@@ -43,6 +44,11 @@ spec:
       value: auth-proxy
     - name: secretName
       value: (join('-', [$proxyName, 'basic-auth']))
+    # The proxy of case 1 whose Secret has its policy as its only owner.
+    - name: policyOwnedProxyName
+      value: auth-proxy-policy-owned
+    - name: policyOwnedSecretName
+      value: (join('-', [$policyOwnedProxyName, 'basic-auth']))
     # The user and password of ../_fixtures/basic-auth-secret.yaml.
     - name: validCredentials
       value: e2e:e2e-password
@@ -107,9 +113,9 @@ spec:
               status:
                 phase: Running
 
-    - name: 1 - A client puts basic auth on a proxy of its own
+    - name: 1 - A client puts basic auth on two proxies of its own
       description: >-
-        The case uses a proxy of its own, so that the other cases start with no
+        The case uses proxies of its own, so that the other cases start with no
         owner on their Secret.
       bindings:
         - name: proxyName
@@ -131,6 +137,28 @@ spec:
             file: ../_fixtures/basic-auth-secret.yaml
         - create:
             file: ../_fixtures/basic-auth-securitypolicy.yaml
+        - create:
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: HTTPProxy
+              metadata:
+                name: ($policyOwnedProxyName)
+              spec:
+                rules:
+                  - backends:
+                      - endpoint: http://echo-backend.default.svc.cluster.local:8080
+        - create:
+            bindings:
+              - name: secretName
+                value: ($policyOwnedSecretName)
+            file: ../_fixtures/basic-auth-secret.yaml
+        - create:
+            bindings:
+              - name: proxyName
+                value: ($policyOwnedProxyName)
+              - name: secretName
+                value: ($policyOwnedSecretName)
+            file: ../_fixtures/basic-auth-securitypolicy.yaml
         - assert:
             timeout: 180s
             resource:
@@ -150,9 +178,9 @@ spec:
 
     - name: 1 - An earlier release made the policy an owner of its Secret
       description: >-
-        As in an upgrade, the test stops the operator while the Secret gets its
-        owners, and then starts it again. The Secret also has its proxy as an
-        owner, as a client can set.
+        As in an upgrade, the test stops the operator while the Secrets get
+        their owners, and then starts it again. One Secret also has its proxy
+        as an owner, as a client can set.
       bindings:
         - name: proxyName
           value: auth-proxy-upgraded
@@ -183,6 +211,21 @@ spec:
                 {"apiVersion":"networking.datumapis.com/v1alpha","kind":"HTTPProxy","name":"${PROXY}","uid":"${proxy_uid}"}]}}
               EOF
               )"
+        - description: Make the policy the only owner of its Secret.
+          script:
+            env:
+              - name: PROXY
+                value: ($policyOwnedProxyName)
+              - name: SECRET
+                value: ($policyOwnedSecretName)
+            content: |
+              set -eu
+              policy_uid=$(kubectl -n "${NAMESPACE}" get securitypolicy "${PROXY}" -o jsonpath='{.metadata.uid}')
+              kubectl -n "${NAMESPACE}" patch secret "${SECRET}" --type=merge -p "$(cat <<EOF
+              {"metadata":{"ownerReferences":[
+                {"apiVersion":"gateway.envoyproxy.io/v1alpha1","kind":"SecurityPolicy","name":"${PROXY}","uid":"${policy_uid}"}]}}
+              EOF
+              )"
       finally:
         - description: Start the operator again.
           script:
@@ -199,6 +242,15 @@ spec:
         - name: secretName
           value: (join('-', [$proxyName, 'basic-auth']))
       try:
+        - description: The Secret that had only its policy as an owner has no owner.
+          assert:
+            timeout: 120s
+            resource:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: ($policyOwnedSecretName)
+                (length(ownerReferences || `[]`) == `0`): true
         - assert:
             timeout: 120s
             resource:
@@ -216,7 +268,7 @@ spec:
               kubectl -n $NAMESPACE get securitypolicy,secret -o yaml
               kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
 
-    - name: 1 - The client deletes the policy and creates it again under the same name
+    - name: 1 - The client deletes each policy and creates it again under the same name
       bindings:
         - name: proxyName
           value: auth-proxy-upgraded
@@ -229,18 +281,38 @@ spec:
               apiVersion: gateway.envoyproxy.io/v1alpha1
               kind: SecurityPolicy
               name: ($proxyName)
+        - delete:
+            timeout: 60s
+            ref:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              name: ($policyOwnedProxyName)
         - create:
             file: ../_fixtures/basic-auth-securitypolicy.yaml
-        - description: The Secret stays, with its proxy as its only owner, while the garbage collector acts on the old policy.
+        - create:
+            bindings:
+              - name: proxyName
+                value: ($policyOwnedProxyName)
+              - name: secretName
+                value: ($policyOwnedSecretName)
+            file: ../_fixtures/basic-auth-securitypolicy.yaml
+        - description: >-
+            Each Secret stays while the garbage collector acts on the old
+            policies. The Secret that had only its policy as an owner has no
+            owner, and the other has its proxy as its only owner.
           script:
-            timeout: 60s
+            # Two reads of 30 s each.
+            timeout: 90s
             env:
               - name: SECRET
                 value: ($secretName)
+              - name: POLICY_OWNED_SECRET
+                value: ($policyOwnedSecretName)
             content: |
               set -eu
               ROOT="$(git rev-parse --show-toplevel)"
               . "${ROOT}/test/e2e-edge/_steps/secret-kept.sh"
+              secret_kept "${POLICY_OWNED_SECRET}"
               secret_kept "${SECRET}" HTTPProxy
         - assert:
             timeout: 180s
@@ -249,6 +321,17 @@ spec:
               kind: SecurityPolicy
               metadata:
                 name: ($proxyName)
+              status:
+                (ancestors[?conditions[?type == 'Accepted']] | [0]):
+                  (conditions[?type == 'Accepted'] | [0]):
+                    status: "True"
+        - assert:
+            timeout: 180s
+            resource:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              metadata:
+                name: ($policyOwnedProxyName)
               status:
                 (ancestors[?conditions[?type == 'Accepted']] | [0]):
                   (conditions[?type == 'Accepted'] | [0]):

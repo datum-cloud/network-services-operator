@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -25,7 +26,10 @@ import (
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 )
 
-const policyTargetOwnerControllerName = "policy-target-owner"
+const (
+	policyTargetOwnerControllerName = "policy-target-owner"
+	basicAuthSecretSuffix           = "-basic-auth"
+)
 
 var envoySecurityPolicyGVK = schema.GroupVersionKind{Group: groupEnvoyGateway, Version: versionV1Alpha1, Kind: "SecurityPolicy"}
 
@@ -40,6 +44,7 @@ type policyTargetKey struct {
 
 // +kubebuilder:rbac:groups=networking.datumapis.com,resources=trafficprotectionpolicies,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=securitypolicies,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes,verbs=get;list;watch
 
 func (r *PolicyTargetOwnerReconciler) Reconcile(ctx context.Context, req NamespaceReconcileRequest) (ctrl.Result, error) {
@@ -78,7 +83,10 @@ func setPolicyOwners(ctx context.Context, c client.Client, namespace string) err
 	if err != nil {
 		return err
 	}
-	return ownSecurityPolicies(ctx, c, securityPolicies, targets)
+	if err := ownSecurityPolicies(ctx, c, securityPolicies, targets); err != nil {
+		return err
+	}
+	return disownBasicAuthSecrets(ctx, c, securityPolicies)
 }
 
 func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespace string, targets map[policyTargetKey]types.UID) error {
@@ -124,6 +132,28 @@ func ownSecurityPolicies(ctx context.Context, c client.Client, policies []*unstr
 		}
 	}
 	return nil
+}
+
+func disownBasicAuthSecrets(ctx context.Context, c client.Client, policies []*unstructured.Unstructured) error {
+	for _, policy := range policies {
+		var secret corev1.Secret
+		key := client.ObjectKey{Namespace: policy.GetNamespace(), Name: policy.GetName() + basicAuthSecretSuffix}
+		if err := c.Get(ctx, key, &secret); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("failed to get secret %s: %w", key, err)
+		}
+		owners := slices.DeleteFunc(slices.Clone(secret.OwnerReferences), isSecurityPolicyOwner)
+		if err := patchOwnerReferences(ctx, c, &secret, owners); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+	return err == nil && gv.Group == envoySecurityPolicyGVK.Group && owner.Kind == envoySecurityPolicyGVK.Kind
 }
 
 func livePolicyTargets(ctx context.Context, c client.Client, namespace string) (map[policyTargetKey]types.UID, error) {

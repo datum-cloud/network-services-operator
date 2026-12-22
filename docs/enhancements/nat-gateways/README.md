@@ -29,9 +29,14 @@ latest-milestone: "v0.x"
   - [One connection, end to end](#one-connection-end-to-end)
   - [How a translator picks the exit address](#how-a-translator-picks-the-exit-address)
   - [From the API to the data plane](#from-the-api-to-the-data-plane)
-  - [Changes in Galactic](#changes-in-galactic)
-  - [Changes in Network Services](#changes-in-network-services)
-  - [Changes in Compute](#changes-in-compute)
+- [APIs this feature depends on](#apis-this-feature-depends-on)
+  - [Summary of every API](#summary-of-every-api)
+  - [New Galactic APIs](#new-galactic-apis)
+  - [Existing Galactic APIs](#existing-galactic-apis)
+  - [Network Services APIs](#network-services-apis)
+  - [IPAM APIs](#ipam-apis)
+  - [Compute APIs](#compute-apis)
+  - [Quota, IAM, and location APIs](#quota-iam-and-location-apis)
 - [Design details](#design-details)
   - [IPv4 and IPv6](#ipv4-and-ipv6)
   - [Traffic policy and NAT gateways do different jobs](#traffic-policy-and-nat-gateways-do-different-jobs)
@@ -567,71 +572,280 @@ flowchart TB
 
 ### From the API to the data plane
 
+The following diagram shows which resources each component writes, from the customer's project down to the translators. Resource names match the API tables in [APIs this feature depends on](#apis-this-feature-depends-on).
+
 ```mermaid
 flowchart TB
   subgraph proj["Project control plane"]
-    P[IPAddressPool]
-    G[NATGateway]
-    N[Network]
-    W[Workload]
+    P["IPAddressPool"]
+    G["NATGateway"]
+    N["Network"]
+    W["Workload"]
   end
-  subgraph plat["Platform control plane: Network Services"]
-    IPAM["IPAM egress classes"]
-    NC["NetworkContext per location<br/>carries the network's gateway"]
-    NIC["NetworkInterfaceClaim<br/>carries the interface's gateway"]
+  subgraph plat["Platform control plane"]
+    IC["IPClaim<br/>one per pool prefix"]
+    IPP["IPPool<br/>egress ranges per location"]
+    NC["NetworkContext<br/>one per network and location"]
+    NIC["NetworkInterfaceClaim<br/>and NetworkInterface"]
+    RC["ResourceClaim<br/>quota"]
   end
-  subgraph cell["Cell: Network Services cell controller and Galactic"]
-    B["Gateway binding<br/>one per interface"]
-    SP["Translator pool<br/>one per pool and location"]
-    TP["Traffic policy and binding<br/>unchanged"]
-    SH["NAT translators"]
-    BGP["Location route announcements"]
+  subgraph cell["Cell"]
+    VA["VPCAttachment<br/>unchanged"]
+    TPB["TrafficPolicy and<br/>TrafficPolicyBinding<br/>unchanged"]
+    NGB["NATGatewayBinding<br/>new, one per attachment"]
+    NAP["NATAddressPool<br/>new, one per pool and location"]
+    ES["EgressShard<br/>one per translator"]
+    ADV["BGPAdvertisement<br/>one per pool and location"]
   end
-  P --> IPAM
+  P -- "Network Services creates" --> IC
+  IC -- "allocated from" --> IPP
+  P -- "quota" --> RC
   G --> NC
   N --> NC
   W -- "Compute creates" --> NIC
-  NC --> B
-  NIC --> B
-  P --> SP
-  B --> SH
-  SP --> SH
-  SP --> BGP
-  TP --> SH
+  NIC --> VA
+  NC --> NGB
+  NIC --> NGB
+  VA -. "same name" .- NGB
+  VA -. "same name" .- TPB
+  P --> NAP
+  NGB -- "names" --> NAP
+  NAP -- "selects by label" --> ES
+  NAP --> ADV
 ```
 
-1. **Pool.** Network Services allocates the pool's prefixes from the egress IPAM classes, then marks the pool `Ready`.
-2. **Gateway and network.** Network Services checks each gateway's pools, access, and class. It then writes the network's gateway into the `NetworkContext` for each location, alongside the internet mode it already carries.
-3. **Interface.** Compute copies the interface's `egress.natGateway` to the `NetworkInterfaceClaim` it already creates. The bound `NetworkInterface` carries the setting to the cell.
-4. **Cell.** Before the instance starts, the Network Services cell controller writes one gateway binding for each interface, next to the traffic policy binding it already writes. The binding names the interface's source block, the translation mode, and the translator pools it may use.
-5. **Translator pools.** Network Services writes one translator pool for each customer pool and location. The translator pool lists the prefixes, the class's reserved capacity, and the translators that carry it.
-6. **Galactic.** The translators load the bindings and pools, and the location announces the pool prefixes. Each translator reports what it applied. Status flows back to the binding, then to the interface, gateway, and pool.
+1. **Pool.** Network Services creates one `IPClaim` for each prefix the pool asks for, against the egress `IPClass`. IPAM allocates each claim from an `IPPool` that operators load with routable egress ranges for the location. The pool becomes `Ready` when every claim is bound.
+2. **Gateway and network.** Network Services checks each gateway's pools, access, and class. It writes the network's gateway into each location's `NetworkContext`, next to the internet mode the context already carries.
+3. **Interface.** Compute copies the interface's `egress.natGateway` to the `NetworkInterfaceClaim` it already creates. The bound `NetworkInterface` carries the setting and the interface's `/96` block to the cell.
+4. **Cell.** Before the instance starts, the Network Services cell controller writes a `NATGatewayBinding` with the same name as the interface's `VPCAttachment`, next to the `TrafficPolicyBinding` it already writes.
+5. **Translator pools.** Network Services writes one `NATAddressPool` for each customer pool and location, and one `BGPAdvertisement` for its prefixes. The `NATAddressPool` selects `EgressShard` translators by label.
+6. **Galactic.** The translators load the bindings and pools, and each translator reports what it applied. Status flows back to the binding, then to the interface, gateway, and pool.
 
-### Changes in Galactic
+## APIs this feature depends on
 
-[datum-cloud/galactic#1863](https://github.com/datum-cloud/galactic/issues/1863) tracks the Galactic work. In summary, Galactic needs:
+This feature adds two Galactic APIs and four Network Services APIs. It also changes a few fields on existing resources, and uses IPAM, quota, IAM, and location APIs as they are.
 
-- **A gateway binding for each interface.** It has the same name as the interface attachment, like the traffic policy binding. It applies in every traffic policy mode, because it chooses an address rather than allowing or denying traffic.
-- **Translator pools.** Each lists the prefixes a set of translators may use, the reserved capacity, and the per-project limits a class sets. Operators can add and remove prefixes without restarting a translator, and each translator reports what it applied.
-- **`SourceMapped` and `Hashed` translation.** Every translator that can serve an interface applies the same bindings, so a failover keeps the address.
-- **Connection tracking and port blocks per project.** Connection state records the project, ports are assigned in blocks per project, and the translator logs every block it assigns or releases.
-- **Source checks** on worker nodes. For details, see [Source checks](#source-checks).
-- **Draining.** A removed prefix keeps carrying open connections for the binding's drain time.
+```mermaid
+flowchart TB
+  subgraph customer["Customer-facing APIs"]
+    direction LR
+    C1["networking.datumapis.com<br/>IPAddressPool, NATGateway,<br/>IPAddressPoolShare (new)<br/>NATGatewayClass (new, catalog)<br/>Network, NetworkInterfaceClaim (changed)"]
+    C2["compute.datumapis.com<br/>Workload, Instance (changed)"]
+  end
+  subgraph platform["Platform APIs"]
+    direction LR
+    M1["ipam.miloapis.com<br/>IPClass, IPPool, IPClaim (used)"]
+    M2["quota.miloapis.com<br/>ResourceRegistration, ResourceClaim,<br/>GrantCreationPolicy (used)"]
+    M3["iam.miloapis.com<br/>ProtectedResource, Role (used)"]
+    M4["networking.datumapis.com<br/>NetworkContext, NetworkInterface (changed)"]
+  end
+  subgraph galactic["Galactic APIs, galactic.datumapis.com"]
+    direction LR
+    G1["NATGatewayBinding,<br/>NATAddressPool (new)"]
+    G2["EgressShard (status adds pools)<br/>BGPAdvertisement (used)"]
+    G3["VPCAttachment, TrafficPolicy,<br/>TrafficPolicyBinding (unchanged)"]
+  end
+  customer --> platform --> galactic
+```
 
-### Changes in Network Services
+### Summary of every API
 
-- The `IPAddressPool`, `NATGateway`, `NATGatewayClass`, and `IPAddressPoolShare` APIs, with their validation and controllers.
-- A `natGateway` field on `Network.spec.egress.internet` and on `NetworkInterfaceClaim.spec.egress.internet`, next to the existing `mode` field.
-- The network's gateway in each location's `NetworkContext`.
-- Gateway bindings and translator pools, written by the cell controller before the instance starts.
-- Egress IPAM classes, quota, IAM permissions, and the platform pool catalog.
-- Choosing each project's addresses in a platform pool, and moving projects off a retired address.
+| API | Group | Owner | Change | Role in this feature |
+|---|---|---|---|---|
+| `IPAddressPool` | `networking.datumapis.com` | Network Services | New | Reserves public egress addresses in a location |
+| `NATGateway` | `networking.datumapis.com` | Network Services | New | Sends a network's internet traffic through pools |
+| `NATGatewayClass` | `networking.datumapis.com` | Network Services | New, catalog | Isolation and capacity tier |
+| `IPAddressPoolShare` | `networking.datumapis.com` | Network Services | New | Grants another project use of a pool |
+| `Network` | `networking.datumapis.com` | Network Services | Changed | Default gateway in spec, effective gateway in status |
+| `NetworkInterfaceClaim`, `NetworkInterface` | `networking.datumapis.com` | Network Services | Changed | Interface override in spec, effective gateway and source block in status |
+| `NetworkContext` | `networking.datumapis.com` | Network Services | Changed | Carries the network's gateway to each location |
+| `Workload`, `Instance` | `compute.datumapis.com` | Compute | Changed | Interface override in spec, effective gateway in status |
+| `IPClass`, `IPPool`, `IPClaim` | `ipam.miloapis.com` | Milo IPAM | Used, new class objects | Allocates pool prefixes |
+| `ResourceRegistration`, `ResourceClaim`, `GrantCreationPolicy` | `quota.miloapis.com` | Milo | Used, new registrations | Limits addresses, gateways, and classes |
+| `ProtectedResource`, `Role` | `iam.miloapis.com` | Milo | Used, new objects | Permissions, including `use` on pools |
+| `Location` | `locations.miloapis.com` | Milo | Used | Where a pool's addresses live |
+| `NATGatewayBinding` | `galactic.datumapis.com` | Galactic | New | Per-interface translation settings |
+| `NATAddressPool` | `galactic.datumapis.com` | Galactic | New | Prefixes, limits, and translators for one pool in one location |
+| `EgressShard` | `galactic.datumapis.com` | Galactic | Status only | One translator; reports the pools it applied |
+| `BGPAdvertisement` | `galactic.datumapis.com` | Galactic | Used | Announces pool prefixes from the location |
+| `VPCAttachment` | `galactic.datumapis.com` | Galactic | Unchanged | Names the binding and carries the interface's block |
+| `TrafficPolicy`, `TrafficPolicyBinding` | `galactic.datumapis.com` | Galactic | Unchanged | Decides whether traffic may reach the internet |
+| `NetworkEgressPolicy` | `galactic.datumapis.com` | Galactic | Not used | See [Existing Galactic APIs](#existing-galactic-apis) |
 
-### Changes in Compute
+### New Galactic APIs
 
-- An `egress.natGateway` field on instance interfaces in the workload template, copied to the interface claim.
-- The interface's gateway and source block in the instance's status, so you can generate the workload's configuration from it.
-- No changes to the instance runtime. The instance already receives the whole `/96`.
+[datum-cloud/galactic#1863](https://github.com/datum-cloud/galactic/issues/1863) tracks the Galactic work. Galactic adds two resources. Customers never see them. The Network Services cell controller writes them, and operators can write them by hand for the first slice in the [Rollout plan](#rollout-plan).
+
+#### `NATGatewayBinding`
+
+A `NATGatewayBinding` tells the translators how to translate one interface's internet traffic. It has the same name and namespace as the interface's `VPCAttachment`, the same way `TrafficPolicyBinding` does. An attachment with no binding uses the shared translator address, as today.
+
+```yaml
+apiVersion: galactic.datumapis.com/v1alpha1
+kind: NATGatewayBinding
+metadata:
+  name: att-7f3k2   # same name as the VPCAttachment
+  namespace: tenant-namespace
+spec:
+  tenant:
+    project: example-project
+    network: prod
+    interface: proxy-0/eth0
+  sourcePrefix: fd00:db8:1:0:1::/96
+  translation: SourceMapped        # or Hashed
+  addressPools:
+    - name: example-project-proxy-pool-us-central-1
+  rules:
+    - name: partner-a
+      to: [198.51.100.0/24]
+      addressPools:
+        - name: example-project-partner-a-us-central-1
+  drainSeconds: 350
+status:
+  observedGeneration: 3
+  translators:
+    - name: translator-a
+      state: Applied               # Applied, Pending, or Failed
+      observedGeneration: 3
+    - name: translator-b
+      state: Applied
+      observedGeneration: 3
+  conditions:
+    - type: Ready
+      status: "True"
+```
+
+- `tenant` identifies the customer for attribution. Translators write it into every port block log record.
+- `sourcePrefix` is the interface's block. The worker node's source check uses the same block.
+- `addressPools` and `rules` name `NATAddressPool` resources in the translators' namespace. Rules can't overlap, and the API rejects bindings whose rules do.
+- `status.translators` lists each translator that can serve the attachment and whether it applied this generation, the same way `TrafficPolicyBinding` reports each node.
+- The binding applies in every traffic policy mode, including `Off` and `Audit`, because it chooses an address rather than allowing or denying traffic.
+
+#### `NATAddressPool`
+
+A `NATAddressPool` gives a set of translators prefixes they may translate to, and the limits that apply to them. It lives in the same namespace as the location's `EgressShard` resources.
+
+```yaml
+apiVersion: galactic.datumapis.com/v1alpha1
+kind: NATAddressPool
+metadata:
+  name: example-project-proxy-pool-us-central-1
+  namespace: egress
+spec:
+  shardSelector:
+    matchLabels:
+      galactic.datumapis.com/egress-pool: default
+  ipv4Prefixes: [203.0.113.0/24]
+  ipv6Prefixes: [2001:db8:e9::/96]
+  addressClaimRefs:
+    - project: platform-project
+      namespace: egress
+      name: example-project-proxy-pool-ipv4-0
+  sharing: Exclusive               # or PortBlocks
+  portBlocks:
+    size: 1024
+    maxBlocksPerTenant: 64
+  capacity:
+    reservedConnections: 100000    # from the gateway class
+  limits:
+    newConnectionsPerSecondPerTenant: 2000
+  blockedDestinationPorts: [25]
+status:
+  shards:
+    - name: translator-a
+      state: Applied
+      connections: 4120
+    - name: translator-b
+      state: Applied
+      connections: 0
+  conditions:
+    - type: Ready
+      status: "True"
+```
+
+- `shardSelector` picks translators with the existing `EgressShard` labels. The `dedicated-nodes` class uses a pool label that only its own translators carry.
+- `sharing: Exclusive` gives one tenant the whole port range. `PortBlocks` hands out port blocks per tenant, for pools shared between projects or with other customers.
+- `addressClaimRefs` point back to the IPAM claims that hold the prefixes, the same way `EgressShard` records its own address claims.
+- A translator accepts replies for every prefix in every pool it applied. When a prefix is removed, the translator keeps serving open connections for the binding's drain time.
+
+### Existing Galactic APIs
+
+| API | How this feature uses it | Change |
+|---|---|---|
+| `EgressShard` | One per translator. `NATAddressPool` selects shards by their existing pool and cell labels. Each shard keeps its own shared address for traffic without a binding. | Status adds the pools the shard applied |
+| `VPCAttachment` | Its name is the binding's name. It carries the interface's block. | None |
+| `TrafficPolicy`, `TrafficPolicyBinding` | Still decide whether an interface may reach the internet. The translators only see traffic that traffic policy allowed. | None |
+| `BGPAdvertisement` | Announces each pool's prefixes from the location's edge routers, with the same preference for the primary translator the shared address uses today. | None to the API |
+| `NetworkEgressPolicy` | Not used. Traffic policy replaced it for turning internet access on and off, and this design doesn't revive it. | None |
+
+Galactic also needs data plane changes that have no API of their own:
+
+- **Tenant identity in connection tracking.** The translator must record which tenant owns each connection so that port blocks, limits, and logs work per tenant.
+- **Port block assignment and logging.** Each block assigned or released produces one log record with the address, port range, tenant, and times.
+- **Source checks on worker nodes.** Drop packets whose source isn't inside the sending attachment's block. For details, see [Source checks](#source-checks).
+
+### Network Services APIs
+
+New resources, all in `networking.datumapis.com`, are described in [Proposal](#proposal) and [Tenancy](#tenancy): `IPAddressPool`, `NATGateway`, `NATGatewayClass`, and `IPAddressPoolShare`.
+
+Changed resources:
+
+| Resource | Field | Change |
+|---|---|---|
+| `Network` | `spec.egress.internet.natGateway` | New. The network's default gateway. |
+| `Network` | `status.egress.internet.natGateway` | New. The gateway the network uses, or `PlatformDefault`. |
+| `NetworkInterfaceClaim` | `spec.egress.internet.natGateway` | New. The interface's override. It sits next to the existing `mode` field, which still accepts only `Inherit`. |
+| `NetworkInterface` | `spec.egress.internet.natGateway` | New. Copied from the claim. |
+| `NetworkInterface`, `NetworkInterfaceClaim` | `status.egress.internet` | New. The effective gateway, translation mode, and source block. |
+| `NetworkContext` | `spec.egress.internet.natGateway` | New. The network's default gateway for one location, next to the existing `mode`. |
+
+`InternetEgressReady` on the interface gains the reasons in [Interfaces fail closed](#interfaces-fail-closed).
+
+### IPAM APIs
+
+Network Services uses the Milo IPAM API, `ipam.miloapis.com`, the same way it already does for interface and load balancer addresses.
+
+| Resource | How this feature uses it |
+|---|---|
+| `IPClass` | Operators add two classes in the platform project: one for IPv4 egress prefixes and one for IPv6 egress prefixes. Network Services config names them, as it names the load balancer classes today. |
+| `IPPool` | Operators load each location's routable egress ranges into pools for those classes. |
+| `IPClaim` | Network Services creates one claim for each prefix or address an `IPAddressPool` asks for. The claim's `reclaimPolicy` follows the pool's. |
+
+```yaml
+apiVersion: ipam.miloapis.com/v1alpha1
+kind: IPClaim
+metadata:
+  name: example-project-proxy-pool-ipv4-0
+spec:
+  className: datum-egress-public-ipv4
+  ipFamily: IPv4
+  prefixLength: 24
+  reclaimPolicy: Retain
+status:
+  phase: Bound
+  allocatedCIDR: 203.0.113.0/24
+```
+
+### Compute APIs
+
+| Resource | Field | Change |
+|---|---|---|
+| `Workload` | `spec.template.spec.networkInterfaces[].egress.natGateway` | New. Copied to every instance's interface claim. |
+| `Instance` | `spec.networkInterfaces[].egress.natGateway` | New. Copied to the interface claim. |
+| `Instance` | `status.networkInterfaces[].egress` | New. The effective gateway and the interface's source block, so the workload can be configured from it. |
+
+The instance runtime doesn't change. The guest already receives the whole `/96`.
+
+### Quota, IAM, and location APIs
+
+| Resource | Group | How this feature uses it |
+|---|---|---|
+| `ResourceRegistration` | `quota.miloapis.com` | Registers IPv4 egress addresses, IPv6 egress prefixes, gateways, and one resource per gateway class. |
+| `ResourceClaim` | `quota.miloapis.com` | Created when a pool or gateway is created. A pool claims one unit per IPv4 address. |
+| `GrantCreationPolicy` | `quota.miloapis.com` | Grants each plan its limits. A zero grant hides a gateway class or platform pool from that plan. |
+| `ProtectedResource` | `iam.miloapis.com` | Registers the four new resources, including a separate `use` permission on `IPAddressPool`. |
+| `Role` | `iam.miloapis.com` | Adds the new permissions to the existing network roles, and adds a role that can only use pools. |
+| `Location` | `locations.miloapis.com` | A pool's `spec.location` uses the same location reference as `NetworkContext`. |
 
 ## Design details
 

@@ -152,8 +152,7 @@ func disownBasicAuthSecrets(ctx context.Context, c client.Client, policies []*un
 }
 
 func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
-	gv, err := schema.ParseGroupVersion(owner.APIVersion)
-	return err == nil && gv.Group == envoySecurityPolicyGVK.Group && owner.Kind == envoySecurityPolicyGVK.Kind
+	return isSecurityPolicyGVK(schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind))
 }
 
 func livePolicyTargets(ctx context.Context, c client.Client, namespace string) (map[policyTargetKey]types.UID, error) {

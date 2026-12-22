@@ -29,9 +29,11 @@
 # The requests use plain HTTP on port 80, as the HTTPS listener has no issued
 # certificate in this environment.
 #
-# Cluster names are inline (nso-upstream / nso-downstream); chainsaw cannot
-# bind a cluster name. Runs alone (concurrent: false) because it shares
-# cluster-wide downstream config with the other data-plane tests.
+# The test's cluster, nso-upstream, is inline: chainsaw resolves spec.cluster
+# before the test's bindings, so spec.cluster cannot use a binding. A step or
+# an operation can; this test names nso-downstream inline, as the other
+# scenarios do. Runs alone (concurrent: false) because it shares cluster-wide
+# downstream config with the other data-plane tests.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:

@@ -8,6 +8,7 @@ resources:
   - connector-policy.yaml
   - connectoradvertisement-policy.yaml
   - trafficprotectionpolicy-policy.yaml
+  - networkaccessrule-policy.yaml
   # gateway.networking.k8s.io kinds
   - gateway-policy.yaml
   - httproute-policy.yaml

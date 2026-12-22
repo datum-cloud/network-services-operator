@@ -417,8 +417,12 @@ spec:
       try:
         - description: Read the extension server's build ID before the delete.
           script:
-            # As in capture-build-id.yaml: the read also builds parity-check
-            # when bin/parity-check is not there.
+            # This step reads the build ID itself, before the delete and after
+            # it. The capture-build-id.yaml and expectMinBuildID pair cannot
+            # work here: chainsaw gives an output only to the later operations
+            # of its own step, so a later parity step cannot read it. As in
+            # capture-build-id.yaml, the read also builds parity-check when
+            # bin/parity-check is not there.
             timeout: 120s
             cluster: nso-downstream
             skipCommandOutput: true

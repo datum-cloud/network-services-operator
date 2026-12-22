@@ -15,6 +15,7 @@ resources:
   - networkbindings.yaml
   - networkcontexts.yaml
   - networkpolicies.yaml
+  - networkaccessrules.yaml
   - networks.yaml
   - subnetclaims.yaml
   - subnets.yaml

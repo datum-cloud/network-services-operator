@@ -10,3 +10,4 @@ kind: Component
 resources:
   - protected-resources/
   - roles/
+  - admission/networkaccessrule-network-use.yaml

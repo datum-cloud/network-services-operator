@@ -37,6 +37,7 @@ var outOfScopeAPIFiles = map[string]string{
 	"httpproxy_types.go":                        "load balancers; the ALB agent's",
 	"internaldns_types.go":                      "internal DNS service configuration, no status reasons",
 	"locationbinding_types.go":                  "which locations a project is offered; surfaces here only as LocationNotAvailable",
+	"networkaccessrule_types.go":                "declares no status reasons; Connect writes the rule's Accepted reasons",
 	"networkloadbalancer_types.go":              "Network Load Balancer has its own product status, separate from networks and network services",
 	"networkloadbalancerbackendhealth_types.go": "cell-local NLB probe status, not a network-agent customer API",
 	"networkloadbalancercellintent_types.go":    "hub-side NLB serving intent, not a network-agent customer API",

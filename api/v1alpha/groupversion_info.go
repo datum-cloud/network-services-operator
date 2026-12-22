@@ -34,6 +34,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&LocationBindingList{},
 		&Network{},
 		&NetworkList{},
+		&NetworkAccessRule{},
+		&NetworkAccessRuleList{},
 		&NetworkBinding{},
 		&NetworkBindingList{},
 		&NetworkContext{},

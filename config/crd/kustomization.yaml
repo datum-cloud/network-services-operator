@@ -20,6 +20,7 @@ resources:
 - bases/networking.datumapis.com_networkservices.yaml
 - bases/networking.datumapis.com_networkloadbalancers.yaml
 - bases/networking.datumapis.com_networkloadbalancerroutes.yaml
+- bases/networking.datumapis.com_networkaccessrules.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

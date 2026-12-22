@@ -10,14 +10,19 @@
 #
 # The scenario checks the edge's real answers and the objects themselves:
 #
-#   1. The edge answers 401 with no credentials and 200 with valid ones.
-#   2. A policy deleted and created again under the same name keeps its Secret,
+#   1. An earlier release made the policy an owner of its Secret. When the
+#      operator starts, as after an upgrade, it removes that owner and keeps the
+#      Secret's other owner. A policy deleted and created again under the same
+#      name then keeps its Secret. The new policy becomes Accepted, and the edge
+#      answers 401 with no credentials.
+#   2. The edge answers 401 with no credentials and 200 with valid ones.
+#   3. A policy deleted and created again under the same name keeps its Secret,
 #      with no owner. The new policy becomes Accepted. The extension server
 #      builds a new configuration after the delete, and the proxy runs it. The
 #      edge then answers 401 and 200 again, from the new policy.
-#   3. A client that deletes the policy and then the Secret sees both go, with
+#   4. A client that deletes the policy and then the Secret sees both go, with
 #      nothing left in Terminating.
-#   4. A deleted proxy takes its policy with it. The Secret stays until its
+#   5. A deleted proxy takes its policy with it. The Secret stays until its
 #      client deletes it.
 #
 # The requests use plain HTTP on port 80, as the HTTPS listener has no issued
@@ -102,7 +107,151 @@ spec:
               status:
                 phase: Running
 
-    - name: 1 - A client puts basic auth on an HTTPProxy
+    - name: 1 - An earlier release made the policy an owner of its Secret
+      description: >-
+        The Secret also has its proxy as an owner, as a client can set. The
+        case uses a proxy of its own, so that the other cases start with no
+        owner on their Secret.
+      bindings:
+        - name: proxyName
+          value: auth-proxy-upgraded
+        - name: secretName
+          value: (join('-', [$proxyName, 'basic-auth']))
+      try:
+        - create:
+            resource:
+              apiVersion: networking.datumapis.com/v1alpha
+              kind: HTTPProxy
+              metadata:
+                name: ($proxyName)
+              spec:
+                rules:
+                  - backends:
+                      - endpoint: http://echo-backend.default.svc.cluster.local:8080
+        - create:
+            file: ../_fixtures/basic-auth-secret.yaml
+        - create:
+            file: ../_fixtures/basic-auth-securitypolicy.yaml
+        - assert:
+            timeout: 180s
+            resource:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              metadata:
+                name: ($proxyName)
+              status:
+                (ancestors[?conditions[?type == 'Accepted']] | [0]):
+                  (conditions[?type == 'Accepted'] | [0]):
+                    status: "True"
+        - description: Make the policy and the proxy owners of the Secret.
+          script:
+            env:
+              - name: PROXY
+                value: ($proxyName)
+              - name: SECRET
+                value: ($secretName)
+            content: |
+              set -eu
+              policy_uid=$(kubectl -n "${NAMESPACE}" get securitypolicy "${PROXY}" -o jsonpath='{.metadata.uid}')
+              proxy_uid=$(kubectl -n "${NAMESPACE}" get httpproxy "${PROXY}" -o jsonpath='{.metadata.uid}')
+              kubectl -n "${NAMESPACE}" patch secret "${SECRET}" --type=merge -p "$(cat <<EOF
+              {"metadata":{"ownerReferences":[
+                {"apiVersion":"gateway.envoyproxy.io/v1alpha1","kind":"SecurityPolicy","name":"${PROXY}","uid":"${policy_uid}"},
+                {"apiVersion":"networking.datumapis.com/v1alpha","kind":"HTTPProxy","name":"${PROXY}","uid":"${proxy_uid}"}]}}
+              EOF
+              )"
+      catch:
+        - script:
+            content: |
+              kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
+              kubectl -n $NAMESPACE get httpproxy,httproute,securitypolicy,secret -o yaml
+
+    - name: 1 - The operator removes the policy owner when it starts, and keeps the other owner
+      bindings:
+        - name: proxyName
+          value: auth-proxy-upgraded
+        - name: secretName
+          value: (join('-', [$proxyName, 'basic-auth']))
+      try:
+        - description: Restart the operator, as an upgrade does.
+          script:
+            timeout: 300s
+            content: |
+              set -eu
+              kubectl -n network-services-operator-system rollout restart deploy/network-services-operator-controller-manager
+              kubectl -n network-services-operator-system rollout status deploy/network-services-operator-controller-manager --timeout=240s
+        - assert:
+            timeout: 120s
+            resource:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: ($secretName)
+                ownerReferences:
+                  - apiVersion: networking.datumapis.com/v1alpha
+                    kind: HTTPProxy
+                    name: ($proxyName)
+      catch:
+        - script:
+            content: |
+              kubectl -n $NAMESPACE get securitypolicy,secret -o yaml
+              kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
+
+    - name: 1 - The client deletes the policy and creates it again under the same name
+      bindings:
+        - name: proxyName
+          value: auth-proxy-upgraded
+        - name: secretName
+          value: (join('-', [$proxyName, 'basic-auth']))
+      try:
+        - delete:
+            timeout: 60s
+            ref:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              name: ($proxyName)
+        - create:
+            file: ../_fixtures/basic-auth-securitypolicy.yaml
+        - description: The Secret stays, with its proxy as its only owner, while the garbage collector acts on the old policy.
+          script:
+            timeout: 60s
+            env:
+              - name: SECRET
+                value: ($secretName)
+            content: |
+              set -eu
+              ROOT="$(git rev-parse --show-toplevel)"
+              . "${ROOT}/test/e2e-edge/_steps/secret-kept.sh"
+              secret_kept "${SECRET}" HTTPProxy
+        - assert:
+            timeout: 180s
+            resource:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              metadata:
+                name: ($proxyName)
+              status:
+                (ancestors[?conditions[?type == 'Accepted']] | [0]):
+                  (conditions[?type == 'Accepted'] | [0]):
+                    status: "True"
+      catch:
+        - script:
+            content: |
+              kubectl -n $NAMESPACE get securitypolicy,secret -o yaml
+              kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
+
+    - name: 1 - The edge refuses a request with no credentials
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: httpProxy, value: auth-proxy-upgraded }
+            - { name: path, value: /get }
+            - { name: scheme, value: http }
+            - { name: port, value: "80" }
+            - { name: expectCode, value: "401" }
+
+    - name: 2 - A client puts basic auth on an HTTPProxy
       try:
         - create:
             resource:
@@ -135,7 +284,7 @@ spec:
               kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
               kubectl -n $NAMESPACE get httpproxy,httproute,securitypolicy,secret -o yaml
 
-    - name: 1 - The edge refuses a request with no credentials
+    - name: 2 - The edge refuses a request with no credentials
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -146,7 +295,7 @@ spec:
             - { name: port, value: "80" }
             - { name: expectCode, value: "401" }
 
-    - name: 1 - The edge serves a request with valid credentials
+    - name: 2 - The edge serves a request with valid credentials
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -158,11 +307,11 @@ spec:
             - { name: port, value: "80" }
             - { name: expectCode, value: "200" }
 
-    - name: 2 - The edge configuration settles before the client deletes the policy
+    - name: 3 - The edge configuration settles before the client deletes the policy
       use:
         template: ../_steps/wait-config-settle.yaml
 
-    - name: 2 - The client deletes the policy and creates it again under the same name
+    - name: 3 - The client deletes the policy and creates it again under the same name
       try:
         - description: Read the extension server's build ID before the delete.
           script:
@@ -247,9 +396,9 @@ spec:
               kubectl -n $NAMESPACE get securitypolicy,secret -o yaml
               kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=200
 
-    - name: 2 - The proxy runs the configuration that the extension server built
+    - name: 3 - The proxy runs the configuration that the extension server built
       description: >-
-        The parity check runs before the requests of step 2, so that their
+        The parity check runs before the requests of step 3, so that their
         answers come from the configuration built after the delete.
       use:
         template: ../_steps/assert-config-dump.yaml
@@ -258,7 +407,7 @@ spec:
             - { name: envoyPodSelector, value: gateway.envoyproxy.io/owning-gatewayclass=datum-downstream-gateway-e2e }
             - { name: envoyNamespace, value: datum-downstream-gateway }
 
-    - name: 2 - The edge refuses a request with no credentials again
+    - name: 3 - The edge refuses a request with no credentials again
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -269,7 +418,7 @@ spec:
             - { name: port, value: "80" }
             - { name: expectCode, value: "401" }
 
-    - name: 2 - The edge serves a request with valid credentials again
+    - name: 3 - The edge serves a request with valid credentials again
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -281,7 +430,7 @@ spec:
             - { name: port, value: "80" }
             - { name: expectCode, value: "200" }
 
-    - name: 3 - The client deletes the policy, then the Secret
+    - name: 4 - The client deletes the policy, then the Secret
       description: Each delete waits until its object is gone, so an object left in Terminating fails it.
       try:
         - delete:
@@ -301,7 +450,7 @@ spec:
             content: |
               kubectl -n $NAMESPACE get securitypolicy,secret -o yaml
 
-    - name: 4 - The client deletes the proxy, and its policy goes with it
+    - name: 5 - The client deletes the proxy, and its policy goes with it
       try:
         - create:
             file: ../_fixtures/basic-auth-secret.yaml

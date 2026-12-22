@@ -96,6 +96,8 @@ then answer 401 with no credentials and 200 with valid ones, from a
 configuration built after the delete. When the client deletes the policy and
 then the Secret, both go, with nothing left in Terminating. A deleted proxy
 takes its policy with it, and the Secret stays until its client deletes it.
+An earlier release made the policy an owner of its Secret. When the operator
+starts, it removes that owner and keeps any other owner.
 
 ## Running them
 

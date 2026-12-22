@@ -469,8 +469,8 @@ spec:
             after the delete, so the edge cannot answer from the old policy's
             configuration.
           script:
-            # Up to 12 reads, 5 s apart. A read takes a few seconds, so 180 s
-            # covers the loop.
+            # Covers reads * interval_s (60 s) below, and the reads, which take
+            # a few seconds each.
             timeout: 180s
             cluster: nso-downstream
             env:
@@ -484,11 +484,13 @@ spec:
               set -eu
               ROOT="$(git rev-parse --show-toplevel)"
               . "${ROOT}/test/e2e-edge/_steps/build-id.sh"
-              for i in $(seq 1 12); do
+              reads=12
+              interval_s=5
+              for i in $(seq 1 "${reads}"); do
                 AFTER="$(build_id "${EXT_SELECTOR}" "${EXT_NS}" || true)"
                 echo "attempt ${i}: build ID ${AFTER:-?} (want more than ${BEFORE})"
                 [ -n "${AFTER}" ] && [ "${AFTER}" -gt "${BEFORE}" ] && exit 0
-                sleep 5
+                sleep "${interval_s}"
               done
               echo "ERROR: the extension server built no configuration after the delete"
               exit 1

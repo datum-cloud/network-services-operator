@@ -89,8 +89,8 @@ spec:
   try:
     - description: Take the host from the binding, or from the HTTPProxy's status.
       script:
-        # Up to 30 reads, 5 s apart, until the proxy's gateway has an address
-        # and the proxy publishes its hostname. 180 s covers the reads too.
+        # Covers reads * interval_s (150 s) of the script, and the reads' own
+        # time.
         timeout: 180s
         cluster: ($upstreamCluster)
         skipCommandOutput: true
@@ -103,12 +103,16 @@ spec:
             value: ($httpProxyNamespace)
         content: |
           if [ -z "${HTTPPROXY_NAME}" ]; then printf '%s' "${HOST}"; exit 0; fi
-          for i in $(seq 1 30); do
+          # Read until the proxy's gateway has an address and the proxy
+          # publishes its hostname.
+          reads=30
+          interval_s=5
+          for i in $(seq 1 "${reads}"); do
             H=$(kubectl -n "${HTTPPROXY_NS}" get httpproxy "${HTTPPROXY_NAME}" \
               -o jsonpath='{.status.canonicalHostname}' 2>/dev/null || true)
             if [ -n "${H}" ]; then printf '%s' "${H}"; exit 0; fi
             echo "waiting for the canonicalHostname of HTTPProxy ${HTTPPROXY_NAME}... ${i}" >&2
-            sleep 5
+            sleep "${interval_s}"
           done
           echo "ERROR: HTTPProxy ${HTTPPROXY_NAME} has no canonicalHostname" >&2
           exit 1

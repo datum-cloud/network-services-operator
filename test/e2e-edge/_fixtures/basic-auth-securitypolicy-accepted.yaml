@@ -1,0 +1,11 @@
+# The state that an assert expects of the basic auth policy ($proxyName) of the
+# basic-auth-secret-lifecycle scenario: Accepted on its first ancestor that
+# reports the condition.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: ($proxyName)
+status:
+  (ancestors[?conditions[?type == 'Accepted']] | [0]):
+    (conditions[?type == 'Accepted'] | [0]):
+      status: "True"

@@ -1,0 +1,10 @@
+# The HTTPProxy of the basic-auth-secret-lifecycle scenario: named
+# ($proxyName), with the echo backend as its one backend.
+apiVersion: networking.datumapis.com/v1alpha
+kind: HTTPProxy
+metadata:
+  name: ($proxyName)
+spec:
+  rules:
+    - backends:
+        - endpoint: http://echo-backend.default.svc.cluster.local:8080

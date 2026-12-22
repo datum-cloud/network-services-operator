@@ -44,7 +44,10 @@ spec:
       value: auth-proxy
     - name: secretName
       value: (join('-', [$proxyName, 'basic-auth']))
-    # The proxy of case 1 whose Secret has its policy as its only owner.
+    # The proxies of case 1. The Secret of the first also has its proxy as an
+    # owner. The Secret of the second has only its policy.
+    - name: upgradedProxyName
+      value: auth-proxy-upgraded
     - name: policyOwnedProxyName
       value: auth-proxy-policy-owned
     - name: policyOwnedSecretName
@@ -119,34 +122,21 @@ spec:
         owner on their Secret.
       bindings:
         - name: proxyName
-          value: auth-proxy-upgraded
+          value: ($upgradedProxyName)
         - name: secretName
           value: (join('-', [$proxyName, 'basic-auth']))
       try:
         - create:
-            resource:
-              apiVersion: networking.datumapis.com/v1alpha
-              kind: HTTPProxy
-              metadata:
-                name: ($proxyName)
-              spec:
-                rules:
-                  - backends:
-                      - endpoint: http://echo-backend.default.svc.cluster.local:8080
+            file: ../_fixtures/basic-auth-httpproxy.yaml
         - create:
             file: ../_fixtures/basic-auth-secret.yaml
         - create:
             file: ../_fixtures/basic-auth-securitypolicy.yaml
         - create:
-            resource:
-              apiVersion: networking.datumapis.com/v1alpha
-              kind: HTTPProxy
-              metadata:
-                name: ($policyOwnedProxyName)
-              spec:
-                rules:
-                  - backends:
-                      - endpoint: http://echo-backend.default.svc.cluster.local:8080
+            bindings:
+              - name: proxyName
+                value: ($policyOwnedProxyName)
+            file: ../_fixtures/basic-auth-httpproxy.yaml
         - create:
             bindings:
               - name: secretName
@@ -161,15 +151,7 @@ spec:
             file: ../_fixtures/basic-auth-securitypolicy.yaml
         - assert:
             timeout: 180s
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: ($proxyName)
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "True"
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
       catch:
         - script:
             content: |
@@ -183,7 +165,7 @@ spec:
         as an owner, as a client can set.
       bindings:
         - name: proxyName
-          value: auth-proxy-upgraded
+          value: ($upgradedProxyName)
         - name: secretName
           value: (join('-', [$proxyName, 'basic-auth']))
       try:
@@ -238,7 +220,7 @@ spec:
     - name: 1 - The operator removes the policy owner when it starts, and keeps the other owner
       bindings:
         - name: proxyName
-          value: auth-proxy-upgraded
+          value: ($upgradedProxyName)
         - name: secretName
           value: (join('-', [$proxyName, 'basic-auth']))
       try:
@@ -271,7 +253,7 @@ spec:
     - name: 1 - The client deletes each policy and creates it again under the same name
       bindings:
         - name: proxyName
-          value: auth-proxy-upgraded
+          value: ($upgradedProxyName)
         - name: secretName
           value: (join('-', [$proxyName, 'basic-auth']))
       try:
@@ -316,26 +298,13 @@ spec:
               secret_kept "${NAMESPACE}" "${SECRET}" HTTPProxy
         - assert:
             timeout: 180s
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: ($proxyName)
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "True"
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
         - assert:
             timeout: 180s
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: ($policyOwnedProxyName)
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "True"
+            bindings:
+              - name: proxyName
+                value: ($policyOwnedProxyName)
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
       catch:
         - script:
             content: |
@@ -347,7 +316,7 @@ spec:
         template: ../_steps/assert-http-response.yaml
         with:
           bindings:
-            - { name: httpProxy, value: auth-proxy-upgraded }
+            - { name: httpProxy, value: ($upgradedProxyName) }
             - { name: path, value: /get }
             - { name: scheme, value: http }
             - { name: port, value: "80" }
@@ -356,30 +325,14 @@ spec:
     - name: 2 - A client puts basic auth on an HTTPProxy
       try:
         - create:
-            resource:
-              apiVersion: networking.datumapis.com/v1alpha
-              kind: HTTPProxy
-              metadata:
-                name: ($proxyName)
-              spec:
-                rules:
-                  - backends:
-                      - endpoint: http://echo-backend.default.svc.cluster.local:8080
+            file: ../_fixtures/basic-auth-httpproxy.yaml
         - create:
             file: ../_fixtures/basic-auth-secret.yaml
         - create:
             file: ../_fixtures/basic-auth-securitypolicy.yaml
         - assert:
             timeout: 180s
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: ($proxyName)
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "True"
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
       catch:
         - script:
             content: |
@@ -460,15 +413,7 @@ spec:
               secret_kept "${NAMESPACE}" "${SECRET}"
         - assert:
             timeout: 180s
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: ($proxyName)
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "True"
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
         - description: >-
             The build marker. The extension server builds a new configuration
             after the delete, so the edge cannot answer from the old policy's

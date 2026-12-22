@@ -19,7 +19,8 @@
 #           - { name: expectCode,  value: "200" }
 #
 # For an HTTPProxy, pass its name instead of a host. The step reads the proxy's
-# canonical hostname on nso-upstream. To send basic auth, pass credentials:
+# canonical hostname in httpProxyNamespace on upstreamCluster. To send basic
+# auth, pass credentials:
 #
 #   - name: valid credentials get 200
 #     use:
@@ -36,7 +37,8 @@
 # Required bindings: host or httpProxy, path, resolveIP, scheme(http|https),
 # expectCode.
 # Optional (defaulted below): port, expectBodySubstring, attempts, sleepSeconds,
-# maxTime, conntestNamespace, conntestPod, dataplaneCluster, credentials.
+# maxTime, conntestNamespace, conntestPod, dataplaneCluster, credentials,
+# upstreamCluster, httpProxyNamespace.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: StepTemplate
 metadata:
@@ -69,6 +71,11 @@ spec:
     # The edge cluster where the conntest pod and the edge proxy service live.
     - name: dataplaneCluster
       value: nso-downstream
+    # The cluster and the namespace of the HTTPProxy.
+    - name: upstreamCluster
+      value: nso-upstream
+    - name: httpProxyNamespace
+      value: ($namespace)
     # The edge IP is resolved inside this step, because a value resolved in a
     # prior step is not visible here. By default we look up the edge proxy
     # service's cluster IP by its gateway-class label; a caller may pass an
@@ -85,17 +92,19 @@ spec:
         # Up to 30 reads, 5 s apart, until the proxy's gateway has an address
         # and the proxy publishes its hostname. 180 s covers the reads too.
         timeout: 180s
-        cluster: nso-upstream
+        cluster: ($upstreamCluster)
         skipCommandOutput: true
         env:
           - name: HOST
             value: ($host)
           - name: HTTPPROXY_NAME
             value: ($httpProxy)
+          - name: HTTPPROXY_NS
+            value: ($httpProxyNamespace)
         content: |
           if [ -z "${HTTPPROXY_NAME}" ]; then printf '%s' "${HOST}"; exit 0; fi
           for i in $(seq 1 30); do
-            H=$(kubectl -n "$NAMESPACE" get httpproxy "${HTTPPROXY_NAME}" \
+            H=$(kubectl -n "${HTTPPROXY_NS}" get httpproxy "${HTTPPROXY_NAME}" \
               -o jsonpath='{.status.canonicalHostname}' 2>/dev/null || true)
             if [ -n "${H}" ]; then printf '%s' "${H}"; exit 0; fi
             echo "waiting for the canonicalHostname of HTTPProxy ${HTTPPROXY_NAME}... ${i}" >&2

@@ -312,8 +312,8 @@ spec:
               set -eu
               ROOT="$(git rev-parse --show-toplevel)"
               . "${ROOT}/test/e2e-edge/_steps/secret-kept.sh"
-              secret_kept "${POLICY_OWNED_SECRET}"
-              secret_kept "${SECRET}" HTTPProxy
+              secret_kept "${NAMESPACE}" "${POLICY_OWNED_SECRET}"
+              secret_kept "${NAMESPACE}" "${SECRET}" HTTPProxy
         - assert:
             timeout: 180s
             resource:
@@ -452,7 +452,7 @@ spec:
               set -eu
               ROOT="$(git rev-parse --show-toplevel)"
               . "${ROOT}/test/e2e-edge/_steps/secret-kept.sh"
-              secret_kept "${SECRET}"
+              secret_kept "${NAMESPACE}" "${SECRET}"
         - assert:
             timeout: 180s
             resource:
@@ -590,7 +590,7 @@ spec:
               set -eu
               ROOT="$(git rev-parse --show-toplevel)"
               . "${ROOT}/test/e2e-edge/_steps/secret-kept.sh"
-              secret_kept "${SECRET}"
+              secret_kept "${NAMESPACE}" "${SECRET}"
         - delete:
             timeout: 60s
             ref:

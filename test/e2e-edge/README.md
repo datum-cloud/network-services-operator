@@ -26,7 +26,8 @@ becomes a diagnosis rather than a mystery.
 
 ## The scenarios
 
-Each one corresponds to a past production incident, now held in place.
+Each one holds a guarantee in place. Most of them come from a past production
+incident.
 
 ### Web-app firewall enforcement
 A malicious request (matching the firewall's attack rules) must be refused,
@@ -85,6 +86,18 @@ unknown hostname over plain HTTP still gets 404.
 
 ### A late private-network record still reaches the edge
 When a workload runs in another location, the record that tells the edge which private network it lives in arrives after the proxy's route. The edge must bind the route to that network as soon as the record lands, not when something unrelated rebuilds it. The test holds the record back, then delivers it with nothing else changed, for a new proxy and again after an upgrade moves the backend to a new address, and requires the binding within 45 seconds each time. Without the fix the binding never appears and every request to the proxy fails.
+
+### A basic auth Secret stays with its client
+The client that writes a basic auth Secret also deletes it. As in Envoy Gateway,
+the operator sets no owner on the Secret and never deletes it. When a client
+deletes its basic auth policy and creates it again under the same name, the
+Secret stays, with no owner. The new policy must become Accepted. The edge must
+then answer 401 with no credentials and 200 with valid ones, from a
+configuration built after the delete. When the client deletes the policy and
+then the Secret, both go, with nothing left in Terminating. A deleted proxy
+takes its policy with it, and the Secret stays until its client deletes it.
+An earlier release made the policy an owner of its Secret. When the operator
+starts, it removes that owner and keeps any other owner.
 
 ## Running them
 

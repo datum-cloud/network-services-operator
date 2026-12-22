@@ -5,7 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -79,15 +79,14 @@ func setPolicyOwners(ctx context.Context, c client.Client, namespace string) err
 	if err := ownTrafficProtectionPolicies(ctx, c, namespace, targets); err != nil {
 		return err
 	}
-	securityPolicies, err := liveSecurityPolicies(ctx, c, namespace)
+	securityPolicies, err := listSecurityPolicies(ctx, c, namespace)
 	if err != nil {
 		return err
 	}
 	if err := ownSecurityPolicies(ctx, c, securityPolicies, targets); err != nil {
 		return err
 	}
-
-	return ownBasicAuthSecrets(ctx, c, namespace, securityPolicies)
+	return disownBasicAuthSecrets(ctx, c, securityPolicies)
 }
 
 func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespace string, targets map[policyTargetKey]types.UID) error {
@@ -111,28 +110,50 @@ func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespac
 	return nil
 }
 
-func liveSecurityPolicies(ctx context.Context, c client.Client, namespace string) ([]*unstructured.Unstructured, error) {
+func listSecurityPolicies(ctx context.Context, c client.Client, namespace string) ([]*unstructured.Unstructured, error) {
 	securityPolicies := &unstructured.UnstructuredList{}
 	securityPolicies.SetGroupVersionKind(envoySecurityPolicyGVK.GroupVersion().WithKind(envoySecurityPolicyGVK.Kind + "List"))
 	if err := c.List(ctx, securityPolicies, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("failed to list securitypolicies: %w", err)
 	}
-	live := make([]*unstructured.Unstructured, 0, len(securityPolicies.Items))
+	policies := make([]*unstructured.Unstructured, 0, len(securityPolicies.Items))
 	for i := range securityPolicies.Items {
-		if securityPolicies.Items[i].GetDeletionTimestamp().IsZero() {
-			live = append(live, &securityPolicies.Items[i])
-		}
+		policies = append(policies, &securityPolicies.Items[i])
 	}
-	return live, nil
+	return policies, nil
 }
 
 func ownSecurityPolicies(ctx context.Context, c client.Client, policies []*unstructured.Unstructured, targets map[policyTargetKey]types.UID) error {
 	for _, policy := range policies {
+		if !policy.GetDeletionTimestamp().IsZero() {
+			continue
+		}
 		if err := patchOwnerReferences(ctx, c, policy, targetOwnerReferences(policy.GetOwnerReferences(), securityPolicyTargets(policy), targets)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func disownBasicAuthSecrets(ctx context.Context, c client.Client, policies []*unstructured.Unstructured) error {
+	for _, policy := range policies {
+		var secret corev1.Secret
+		key := client.ObjectKey{Namespace: policy.GetNamespace(), Name: policy.GetName() + basicAuthSecretSuffix}
+		if err := c.Get(ctx, key, &secret); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("failed to get secret %s: %w", key, err)
+		}
+		owners := slices.DeleteFunc(slices.Clone(secret.OwnerReferences), isSecurityPolicyOwner)
+		if err := patchOwnerReferences(ctx, c, &secret, owners); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
+	return isSecurityPolicyGVK(schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind))
 }
 
 func livePolicyTargets(ctx context.Context, c client.Client, namespace string) (map[policyTargetKey]types.UID, error) {
@@ -232,88 +253,6 @@ func targetOwnerReferences(existing []metav1.OwnerReference, refs []policyTarget
 	return owners
 }
 
-func basicAuthUsersSecret(policy *unstructured.Unstructured) (string, bool) {
-	spec, _ := policy.Object["spec"].(map[string]any)
-	users := mapField(mapField(spec, "basicAuth"), "users")
-	name, _ := users[jsonKeyName].(string)
-	if name != policy.GetName()+basicAuthSecretSuffix {
-		return "", false
-	}
-	if namespace, _ := users[jsonKeyNamespace].(string); namespace != "" && namespace != policy.GetNamespace() {
-		return "", false
-	}
-	return name, true
-}
-
-func isSecurityPolicyOwner(owner metav1.OwnerReference) bool {
-	gv, err := schema.ParseGroupVersion(owner.APIVersion)
-	return err == nil && gv.Group == envoySecurityPolicyGVK.Group && owner.Kind == envoySecurityPolicyGVK.Kind
-}
-
-func ownBasicAuthSecrets(ctx context.Context, c client.Client, namespace string, policies []*unstructured.Unstructured) error {
-	byName := make(map[string]*unstructured.Unstructured, len(policies))
-	users := make(map[string][]*unstructured.Unstructured)
-	for _, policy := range policies {
-		byName[policy.GetName()] = policy
-		if secretName, ok := basicAuthUsersSecret(policy); ok {
-			users[secretName] = append(users[secretName], policy)
-		}
-	}
-	for _, list := range users {
-		sort.Slice(list, func(i, j int) bool { return list[i].GetName() < list[j].GetName() })
-	}
-
-	secrets := &unstructured.UnstructuredList{}
-	secrets.SetGroupVersionKind(secretGVK.GroupVersion().WithKind(secretGVK.Kind + "List"))
-	if err := c.List(ctx, secrets, client.InNamespace(namespace)); err != nil {
-		return fmt.Errorf("failed to list secrets: %w", err)
-	}
-	for i := range secrets.Items {
-		secret := &secrets.Items[i]
-		if !secret.GetDeletionTimestamp().IsZero() {
-			continue
-		}
-		owners := basicAuthSecretOwnerReferences(secret.GetOwnerReferences(), users[secret.GetName()], byName)
-		if err := patchOwnerReferences(ctx, c, secret, owners); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func basicAuthSecretOwnerReferences(existing []metav1.OwnerReference, users []*unstructured.Unstructured, policies map[string]*unstructured.Unstructured) []metav1.OwnerReference {
-	using := sets.New[types.UID]()
-	for _, policy := range users {
-		using.Insert(policy.GetUID())
-	}
-	held := sets.New[types.UID]()
-
-	owners := make([]metav1.OwnerReference, 0, len(existing)+len(users))
-	for _, owner := range existing {
-		if isSecurityPolicyOwner(owner) {
-			if policy, ok := policies[owner.Name]; ok && policy.GetUID() == owner.UID && !using.Has(owner.UID) {
-				continue
-			}
-			held.Insert(owner.UID)
-		}
-		owners = append(owners, owner)
-	}
-
-	for _, policy := range users {
-		if held.Has(policy.GetUID()) {
-			continue
-		}
-		owners = append(owners, metav1.OwnerReference{
-			APIVersion: envoySecurityPolicyGVK.GroupVersion().String(),
-			Kind:       envoySecurityPolicyGVK.Kind,
-			Name:       policy.GetName(),
-			UID:        policy.GetUID(),
-		})
-	}
-
-	return owners
-}
-
 func patchOwnerReferences(ctx context.Context, c client.Client, obj client.Object, owners []metav1.OwnerReference) error {
 	if equality.Semantic.DeepEqual(obj.GetOwnerReferences(), owners) {
 		return nil
@@ -326,7 +265,7 @@ func patchOwnerReferences(ctx context.Context, c client.Client, obj client.Objec
 	if err := c.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(fieldOwner(policyTargetOwnerControllerName))); err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("failed to set owners of %s/%s: %w", obj.GetNamespace(), obj.GetName(), err))
 	}
-	log.FromContext(ctx).Info("set policy owners", jsonKeyName, obj.GetName(), "owners", len(owners))
+	log.FromContext(ctx).Info("updated owner references", jsonKeyName, obj.GetName(), "owners", len(owners))
 	return nil
 }
 
@@ -338,7 +277,6 @@ func (r *PolicyTargetOwnerReconciler) SetupWithManager(mgr mcmanager.Manager) er
 		Watches(newUnstructuredForGVK(envoySecurityPolicyGVK), EnqueueRequestForObjectNamespace).
 		Watches(&gatewayv1.Gateway{}, EnqueueRequestForObjectNamespace).
 		Watches(&gatewayv1.HTTPRoute{}, EnqueueRequestForObjectNamespace).
-		Watches(newUnstructuredForGVK(secretGVK), EnqueueRequestForObjectNamespace).
 		Named(policyTargetOwnerControllerName).
 		Complete(r)
 }

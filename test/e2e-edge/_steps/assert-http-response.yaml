@@ -18,9 +18,27 @@
 #           - { name: scheme,      value: https }
 #           - { name: expectCode,  value: "200" }
 #
-# Required bindings: host, path, resolveIP, scheme(http|https), expectCode.
+# For an HTTPProxy, pass its name instead of a host. The step reads the proxy's
+# canonical hostname in httpProxyNamespace on upstreamCluster. To send basic
+# auth, pass credentials:
+#
+#   - name: valid credentials get 200
+#     use:
+#       template: ../_steps/assert-http-response.yaml
+#       with:
+#         bindings:
+#           - { name: httpProxy,   value: my-proxy }
+#           - { name: credentials, value: user:password }
+#           - { name: path,        value: /get }
+#           - { name: scheme,      value: http }
+#           - { name: port,        value: "80" }
+#           - { name: expectCode,  value: "200" }
+#
+# Required bindings: host or httpProxy, path, resolveIP, scheme(http|https),
+# expectCode.
 # Optional (defaulted below): port, expectBodySubstring, attempts, sleepSeconds,
-# maxTime, conntestNamespace, conntestPod, dataplaneCluster.
+# maxTime, conntestNamespace, conntestPod, dataplaneCluster, credentials,
+# upstreamCluster, httpProxyNamespace.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: StepTemplate
 metadata:
@@ -29,6 +47,13 @@ spec:
   # Defaults so callers only pass what varies. A caller binding for the same name
   # overrides the default.
   bindings:
+    - name: host
+      value: ""
+    - name: httpProxy
+      value: ""
+    # user:password for curl --user. Empty sends no credentials.
+    - name: credentials
+      value: ""
     - name: port
       value: "443"
     - name: expectBodySubstring
@@ -46,6 +71,11 @@ spec:
     # The edge cluster where the conntest pod and the edge proxy service live.
     - name: dataplaneCluster
       value: nso-downstream
+    # The cluster and the namespace of the HTTPProxy.
+    - name: upstreamCluster
+      value: nso-upstream
+    - name: httpProxyNamespace
+      value: ($namespace)
     # The edge IP is resolved inside this step, because a value resolved in a
     # prior step is not visible here. By default we look up the edge proxy
     # service's cluster IP by its gateway-class label; a caller may pass an
@@ -57,6 +87,38 @@ spec:
     - name: envoyNamespace
       value: datum-downstream-gateway
   try:
+    - description: Take the host from the binding, or from the HTTPProxy's status.
+      script:
+        # Covers reads * interval_s (150 s) of the script, and the reads' own
+        # time.
+        timeout: 180s
+        cluster: ($upstreamCluster)
+        skipCommandOutput: true
+        env:
+          - name: HOST
+            value: ($host)
+          - name: HTTPPROXY_NAME
+            value: ($httpProxy)
+          - name: HTTPPROXY_NS
+            value: ($httpProxyNamespace)
+        content: |
+          if [ -z "${HTTPPROXY_NAME}" ]; then printf '%s' "${HOST}"; exit 0; fi
+          # Read until the proxy's gateway has an address and the proxy
+          # publishes its hostname.
+          reads=30
+          interval_s=5
+          for i in $(seq 1 "${reads}"); do
+            H=$(kubectl -n "${HTTPPROXY_NS}" get httpproxy "${HTTPPROXY_NAME}" \
+              -o jsonpath='{.status.canonicalHostname}' 2>/dev/null || true)
+            if [ -n "${H}" ]; then printf '%s' "${H}"; exit 0; fi
+            echo "waiting for the canonicalHostname of HTTPProxy ${HTTPPROXY_NAME}... ${i}" >&2
+            sleep "${interval_s}"
+          done
+          echo "ERROR: HTTPProxy ${HTTPPROXY_NAME} has no canonicalHostname" >&2
+          exit 1
+        outputs:
+          - name: requestHost
+            value: ($stdout)
     - description: Drive the request and retry until it matches the expected outcome.
       script:
         # The retry loop owns its own timing, so allow enough wall clock for
@@ -66,7 +128,9 @@ spec:
         cluster: ($dataplaneCluster)
         env:
           - name: HOST
-            value: ($host)
+            value: ($requestHost)
+          - name: CREDENTIALS
+            value: ($credentials)
           - name: REQ_PATH
             value: ($path)
           - name: RESOLVE_IP
@@ -95,6 +159,7 @@ spec:
             value: ($conntestPod)
         content: |
           set -eu
+          [ -n "${HOST}" ] || { echo "ERROR: the step has no host"; exit 1; }
           # The edge proxy is reached by its in-cluster service IP; --resolve maps
           # the customer hostname to that IP so hostname routing works exactly as
           # it would at the edge. The body is captured so we can assert on it: a
@@ -124,6 +189,7 @@ spec:
           for i in $(seq 1 "${ATTEMPTS}"); do
             code=$(kubectl -n "${CONNTEST_NS}" exec "${CONNTEST_POD}" -- \
               curl -ksS -o /tmp/body -w '%{http_code}' --max-time "${MAX_TIME}" \
+              ${CREDENTIALS:+--user "${CREDENTIALS}"} \
               --resolve "${HOST}:${PORT}:${RESOLVE_IP}" \
               "${SCHEME}://${HOST}${REQ_PATH}" 2>/dev/null || true)
             last_code="${code}"

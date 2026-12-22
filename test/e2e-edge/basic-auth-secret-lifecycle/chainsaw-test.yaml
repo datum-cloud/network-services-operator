@@ -150,8 +150,8 @@ spec:
 
     - name: 1 - An earlier release made the policy an owner of its Secret
       description: >-
-        As in an upgrade, the operator is stopped while the Secret gets its
-        owners, and then starts again. The Secret also has its proxy as an
+        As in an upgrade, the test stops the operator while the Secret gets its
+        owners, and then starts it again. The Secret also has its proxy as an
         owner, as a client can set.
       bindings:
         - name: proxyName

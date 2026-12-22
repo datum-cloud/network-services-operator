@@ -1,0 +1,44 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: networkaccessrule-network-use
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups:
+          - networking.datumapis.com
+        apiVersions:
+          - v1alpha
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - networkaccessrules
+  matchConditions:
+    - name: lets-workloads-join
+      expression: >-
+        request.operation == 'CREATE' ||
+        object.spec.claims != oldObject.spec.claims ||
+        (object.metadata.generation != oldObject.metadata.generation &&
+        !(has(object.spec.disabled) && object.spec.disabled))
+  validations:
+    - expression: >-
+        authorizer.group('networking.datumapis.com').resource('networks')
+        .namespace(object.metadata.namespace).name(object.spec.networkRef.name)
+        .check('use').allowed()
+      messageExpression: >-
+        'networks.use on network ' + object.spec.networkRef.name +
+        ' is required to let workloads join it'
+      message: networks.use on the network is required to let workloads join it
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: networkaccessrule-network-use
+spec:
+  policyName: networkaccessrule-network-use
+  validationActions:
+    - Deny

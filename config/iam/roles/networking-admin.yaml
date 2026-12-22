@@ -18,6 +18,10 @@ spec:
     - networking.datumapis.com/networks.delete
     - networking.datumapis.com/networks.patch
     - networking.datumapis.com/networks.use
+    - networking.datumapis.com/networkaccessrules.create
+    - networking.datumapis.com/networkaccessrules.update
+    - networking.datumapis.com/networkaccessrules.patch
+    - networking.datumapis.com/networkaccessrules.delete
     - networking.datumapis.com/networkinterfaceclaims.create
     - networking.datumapis.com/networkinterfaceclaims.update
     - networking.datumapis.com/networkinterfaceclaims.patch

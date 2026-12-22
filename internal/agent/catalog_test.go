@@ -37,6 +37,7 @@ var outOfScopeAPIFiles = map[string]string{
 	"internaldns_types.go":                      "private resolver access is a network surface, not load balancer status",
 	"locationbinding_types.go":                  "placement plumbing behind a location, never named by a load balancer",
 	"network_types.go":                          "the network a service sits on; its own product surface",
+	"networkaccessrule_types.go":                "which tokens may join a network; declares no reasons, and never named by a load balancer",
 	"networkbinding_types.go":                   "network attachment plumbing",
 	"networkcontext_types.go":                   "network attachment plumbing",
 	"networkinterface_types.go":                 "an instance's interface; compute's surface",

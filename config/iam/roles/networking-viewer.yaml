@@ -16,6 +16,10 @@ spec:
     - networking.datumapis.com/networks.get
     - networking.datumapis.com/networks/status.get
     - networking.datumapis.com/networks.watch
+    - networking.datumapis.com/networkaccessrules.list
+    - networking.datumapis.com/networkaccessrules.get
+    - networking.datumapis.com/networkaccessrules/status.get
+    - networking.datumapis.com/networkaccessrules.watch
     - networking.datumapis.com/networkbindings.list
     - networking.datumapis.com/networkbindings.get
     - networking.datumapis.com/networkbindings/status.get

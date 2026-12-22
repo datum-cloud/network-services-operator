@@ -82,8 +82,16 @@ func ownerTestSecurityPolicy(name, gatewayName string) *unstructured.Unstructure
 	return obj
 }
 
+func ownerTestSecret(name string, owners ...metav1.OwnerReference) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: policyOwnerTestNamespace, Name: name, OwnerReferences: owners}}
+}
+
 func gatewayOwner(name, uid string) metav1.OwnerReference {
 	return metav1.OwnerReference{APIVersion: gatewayv1.GroupVersion.String(), Kind: KindGateway, Name: name, UID: types.UID(uid)}
+}
+
+func securityPolicyOwner(name, uid string) metav1.OwnerReference {
+	return metav1.OwnerReference{APIVersion: envoySecurityPolicyGVK.GroupVersion().String(), Kind: envoySecurityPolicyGVK.Kind, Name: name, UID: types.UID(uid)}
 }
 
 func tryReconcilePolicyOwners(cl client.Client) (ctrl.Result, error) {
@@ -226,6 +234,21 @@ func TestPolicyTargetOwner_SecurityPolicyOwnedByItsGateway(t *testing.T) {
 	reconcilePolicyOwners(t, cl)
 
 	assert.Equal(t, []metav1.OwnerReference{gatewayOwner("web", "gw-uid")}, getSecurityPolicyOwners(t, cl, "web"))
+}
+
+func TestPolicyTargetOwner_BasicAuthSecretOfPolicyBeingDeleted(t *testing.T) {
+	policy := ownerTestSecurityPolicy("web", "web")
+	policy.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+	policy.SetFinalizers([]string{"test"})
+	cl := fake.NewClientBuilder().
+		WithScheme(policyOwnerTestScheme(t)).
+		WithObjects(ownerTestGateway("web", "gw-uid"), policy, ownerTestSecret("web-basic-auth", securityPolicyOwner("web", "web-uid"))).
+		Build()
+
+	reconcilePolicyOwners(t, cl)
+
+	assert.Empty(t, getOwners(t, cl, secretGVK, "web-basic-auth"), "the Secret loses the owner of a policy being deleted")
+	assert.Empty(t, getSecurityPolicyOwners(t, cl, "web"), "a policy being deleted gets no owner")
 }
 
 func TestPolicyTargetOwner_PolicyOutlivesOneOfTwoTargets(t *testing.T) {

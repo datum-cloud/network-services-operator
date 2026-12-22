@@ -79,7 +79,7 @@ func setPolicyOwners(ctx context.Context, c client.Client, namespace string) err
 	if err := ownTrafficProtectionPolicies(ctx, c, namespace, targets); err != nil {
 		return err
 	}
-	securityPolicies, err := liveSecurityPolicies(ctx, c, namespace)
+	securityPolicies, err := listSecurityPolicies(ctx, c, namespace)
 	if err != nil {
 		return err
 	}
@@ -110,23 +110,24 @@ func ownTrafficProtectionPolicies(ctx context.Context, c client.Client, namespac
 	return nil
 }
 
-func liveSecurityPolicies(ctx context.Context, c client.Client, namespace string) ([]*unstructured.Unstructured, error) {
+func listSecurityPolicies(ctx context.Context, c client.Client, namespace string) ([]*unstructured.Unstructured, error) {
 	securityPolicies := &unstructured.UnstructuredList{}
 	securityPolicies.SetGroupVersionKind(envoySecurityPolicyGVK.GroupVersion().WithKind(envoySecurityPolicyGVK.Kind + "List"))
 	if err := c.List(ctx, securityPolicies, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("failed to list securitypolicies: %w", err)
 	}
-	live := make([]*unstructured.Unstructured, 0, len(securityPolicies.Items))
+	policies := make([]*unstructured.Unstructured, 0, len(securityPolicies.Items))
 	for i := range securityPolicies.Items {
-		if securityPolicies.Items[i].GetDeletionTimestamp().IsZero() {
-			live = append(live, &securityPolicies.Items[i])
-		}
+		policies = append(policies, &securityPolicies.Items[i])
 	}
-	return live, nil
+	return policies, nil
 }
 
 func ownSecurityPolicies(ctx context.Context, c client.Client, policies []*unstructured.Unstructured, targets map[policyTargetKey]types.UID) error {
 	for _, policy := range policies {
+		if !policy.GetDeletionTimestamp().IsZero() {
+			continue
+		}
 		if err := patchOwnerReferences(ctx, c, policy, targetOwnerReferences(policy.GetOwnerReferences(), securityPolicyTargets(policy), targets)); err != nil {
 			return err
 		}

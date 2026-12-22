@@ -417,7 +417,8 @@ spec:
       try:
         - description: Read the extension server's build ID before the delete.
           script:
-            # As in capture-build-id.yaml: the first read also builds parity-check.
+            # As in capture-build-id.yaml: the read also builds parity-check
+            # when bin/parity-check is not there.
             timeout: 120s
             cluster: nso-downstream
             skipCommandOutput: true

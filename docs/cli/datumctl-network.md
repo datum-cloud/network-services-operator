@@ -1,6 +1,6 @@
 # Manage networks with `datumctl network`
 
-The `network` plugin for [`datumctl`](https://github.com/datum-cloud/datumctl) manages networks, network services, and the network interfaces instances hold on them. It writes the same `Network` and `NetworkService` resources as the cloud portal, and its `describe` output comes from the same code the Patch assistant uses, so the two never describe a network differently.
+The `network` plugin for [`datumctl`](https://github.com/datum-cloud/datumctl) manages networks, network services, the network interfaces instances hold on them, and the access rules that let workloads outside Datum join a network. It writes the same `Network` and `NetworkService` resources as the cloud portal, and its `describe` output comes from the same code the Patch assistant uses, so the two never describe a network differently.
 
 ## Install the plugin
 
@@ -75,6 +75,23 @@ datumctl network interface list --kept
 
 A kept interface cannot be released on its own yet. `datumctl network interface release` refuses and changes nothing. Deleting its network gives it up.
 
+## Access rules
+
+An access rule lets a workload outside Datum join a network with a token its own platform issues, such as a Kubernetes service account's. It names a workload identity issuer registered in the project, the network, and the claims a token must carry. Connect judges each rule and records on it whether the network's settings use it.
+
+```sh
+datumctl network access-rule create billing --issuer prod-cluster --network backend \
+  --claim /sub=system:serviceaccount:payments:billing
+datumctl network access-rule show billing
+datumctl network access-rule disable billing
+```
+
+- `create` looks up the issuer's and the network's UIDs and pins both; `--issuer-uid` and `--network-uid` give them instead, for someone who can't read issuers or networks. Each `--claim` names one top-level claim and its one value.
+- `create` and `enable` refuse a second enabled rule for the same issuer and network unless you pass `--force`, since Connect can then leave out both, and the first rule's workloads lose their sessions.
+- They wait for Connect's verdict on the rule's current generation: exit `0` when it is accepted, `7` (`NETWORK_NOT_READY`) when Connect refuses it, with its reason and message, and `10` (`NETWORK_TIMEOUT`) when nothing judges it, as in a project without a managed gateway. `--no-wait` returns once the rule is written.
+- `disable` returns once the change is stored, and the sessions the rule admitted end once gateways receive it. `delete` asks you to type the rule's name unless you pass `--yes`, and fails on a rule that doesn't exist unless you pass `--ignore-not-found`.
+- `list`, `show`, `disable` and `delete` don't wait on the networking entitlement check, so withdrawing access never does.
+
 ## When something is not working
 
 `describe` ends with a one-line diagnosis that names the cause and who has to act, for a network or a service:
@@ -88,4 +105,4 @@ A service's `describe` also lists the instances that are not serving and what th
 
 ## Output
 
-Every read takes `-o table|wide|json|yaml|name`. Errors print a fix and exit with a stable code named `NETWORK_*`, the same codes as `alb`. `--yes` skips confirmation; without it, a destructive command run non-interactively refuses rather than guessing.
+Every read takes `-o table|wide|json|yaml|name`. Errors print a fix and exit with a stable code named `NETWORK_*`, the same codes as `alb`, plus `NETWORK_NOT_READY` and `NETWORK_TIMEOUT` for an access rule's verdict. `--yes` skips confirmation; without it, a destructive command run non-interactively refuses rather than guessing.

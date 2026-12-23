@@ -23,8 +23,10 @@ const (
 	ExitNotFound    = 4
 	ExitConflict    = 5
 	ExitInvalid     = 6
+	ExitNotReady    = 7
 	ExitUnavailable = 8
 	ExitAborted     = 9
+	ExitTimeout     = 10
 )
 
 var exitCodeNames = map[int]string{
@@ -34,8 +36,10 @@ var exitCodeNames = map[int]string{
 	ExitNotFound:    "NOT_FOUND",
 	ExitConflict:    "CONFLICT",
 	ExitInvalid:     "INVALID",
+	ExitNotReady:    "NOT_READY",
 	ExitUnavailable: "UNAVAILABLE",
 	ExitAborted:     "ABORTED",
+	ExitTimeout:     "TIMEOUT",
 }
 
 func ExitCodeName(code int) string {

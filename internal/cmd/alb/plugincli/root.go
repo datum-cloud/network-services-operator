@@ -70,6 +70,15 @@ func NewRoot(name, short string, ensureEntitlement func(*cobra.Command) error) *
 	return root
 }
 
+const skipEntitlementAnnotation = "datumctl.datum.net/skip-entitlement"
+
+func SkipEntitlement(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[skipEntitlementAnnotation] = "true"
+}
+
 func SkipsEntitlement(cmd *cobra.Command) bool {
 	if help, err := cmd.Flags().GetBool("help"); err == nil && help {
 		return true
@@ -78,7 +87,7 @@ func SkipsEntitlement(cmd *cobra.Command) bool {
 		return true
 	}
 	for c := cmd; c != nil; c = c.Parent() {
-		if entitlementSkip[c.Name()] {
+		if entitlementSkip[c.Name()] || c.Annotations[skipEntitlementAnnotation] == "true" {
 			return true
 		}
 	}

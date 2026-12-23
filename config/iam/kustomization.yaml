@@ -11,3 +11,4 @@ resources:
   - protected-resources/
   - roles/
   - admission/networkaccessrule-network-use.yaml
+  - admission/workloadidentityissuer-network-use.yaml

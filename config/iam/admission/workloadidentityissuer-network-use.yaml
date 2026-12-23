@@ -1,0 +1,41 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: workloadidentityissuer-network-use
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups:
+          - iam.miloapis.com
+        apiVersions:
+          - v1alpha1
+        operations:
+          - UPDATE
+        resources:
+          - workloadidentityissuers
+  matchConditions:
+    - name: changes-more-than-disabling
+      expression: >-
+        object.metadata.generation != oldObject.metadata.generation &&
+        !(has(object.spec.disabled) && object.spec.disabled &&
+        object.spec.all(k, k == 'disabled' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == 'disabled' || k in object.spec))
+  validations:
+    - expression: >-
+        authorizer.group('networking.datumapis.com').resource('networks')
+        .check('use').allowed()
+      message: >-
+        networks.use on the project is required to change a workload
+        identity issuer, other than to disable it
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: workloadidentityissuer-network-use
+spec:
+  policyName: workloadidentityissuer-network-use
+  validationActions:
+    - Deny

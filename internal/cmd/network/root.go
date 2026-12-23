@@ -52,6 +52,7 @@ ports, so a load balancer can send traffic to them.`
 		deleteCommand(),
 		serviceCommand(),
 		interfaceCommand(),
+		accessRuleCommand(),
 		versionCommand(),
 	)
 

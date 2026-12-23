@@ -116,7 +116,12 @@ func (r *GatewayReconciler) ensureDNSRecordSets(
 		var dnsZone *dnsv1alpha1.DNSZone
 		var matchedZoneName string
 
-		for _, zoneName := range zoneNames {
+		searchNames := zoneNames
+		ownZone := ownZoneName(hostname)
+		if ownZone != "" {
+			searchNames = append([]string{ownZone}, zoneNames...)
+		}
+		for _, zoneName := range searchNames {
 			// Check if a Domain exists for this zone name.
 			d, found := findDomainByName(domainList.Items, zoneName)
 			if !found {
@@ -155,6 +160,28 @@ func (r *GatewayReconciler) ensureDNSRecordSets(
 			dnsZone = zone
 			matchedZoneName = zoneName
 			break
+		}
+
+		recordSetName := dnsRecordSetName(upstreamGateway.Name, hostname)
+
+		if ownZone != "" && matchedZoneName != ownZone {
+			heldZone, err := r.ownZoneHoldingRecord(ctx, upstreamClient, client.ObjectKey{Namespace: upstreamGateway.Namespace, Name: recordSetName}, hostname)
+			if err != nil {
+				result.Err = fmt.Errorf("failed checking the DNSZone of hostname %q: %w", hostname, err)
+				return nil, result, 0
+			}
+			if heldZone != nil {
+				cond, err := ownZoneHeldCondition(ctx, upstreamClient, domainList.Items, hostname, heldZone)
+				if err != nil {
+					result.Err = err
+					return nil, result, 0
+				}
+				desiredRecordSetNames[recordSetName] = true
+				cond.ObservedGeneration = upstreamGateway.Generation
+				apimeta.SetStatusCondition(&hs.Conditions, cond)
+				hostnameStatuses = append(hostnameStatuses, hs)
+				continue
+			}
 		}
 
 		// If no matching Domain + DNSZone found, check why and set appropriate status.
@@ -231,12 +258,28 @@ func (r *GatewayReconciler) ensureDNSRecordSets(
 
 		// Determine the record type based on whether this hostname is an apex domain.
 		rrType := dnsv1alpha1.RRTypeCNAME
-		if domain.Status.Apex && !isWildcardHostname(hostname) {
+		if (domain.Status.Apex || matchedZoneName == ownZone) && !isWildcardHostname(hostname) {
 			rrType = dnsv1alpha1.RRTypeALIAS
 		}
 
-		recordSetName := dnsRecordSetName(upstreamGateway.Name, hostname)
 		desiredRecordSetNames[recordSetName] = true
+
+		if matchedZoneName == ownZone {
+			cond, err := apexRecordCondition(ctx, upstreamClient, dnsZone, recordSetName, hostname, canonicalHostname)
+			if err != nil {
+				result.Err = err
+				return nil, result, 0
+			}
+			if cond != nil {
+				if holdRecheck == 0 || ownZoneConflictRecheck < holdRecheck {
+					holdRecheck = ownZoneConflictRecheck
+				}
+				cond.ObservedGeneration = upstreamGateway.Generation
+				apimeta.SetStatusCondition(&hs.Conditions, *cond)
+				hostnameStatuses = append(hostnameStatuses, hs)
+				continue
+			}
+		}
 
 		// Conflict detection: list existing DNSRecordSets with the same
 		// hostname annotation in this namespace that reference this zone.
@@ -570,6 +613,7 @@ func dnsRecordsProgrammed(hostnameStatuses []networkingv1alpha.HostnameStatus, g
 		cond.Reason = networkingv1alpha.HTTPProxyReasonPending
 		cond.Message = fmt.Sprintf("%d/%d hostnames have DNS records programmed; the others wait for their DNS zone or domain to be set up", n.programmed, n.needed)
 	}
+	cond.Message += conflictDetails(hostnameStatuses)
 	return cond
 }
 

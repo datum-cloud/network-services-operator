@@ -204,9 +204,15 @@ type testEnv struct {
 	streams Streams
 }
 
-type testTarget struct{ project string }
+type testTarget struct{ project, session string }
 
-func (t testTarget) Again() string { return " --project " + t.project }
+func (t testTarget) Again() string {
+	again := " --project " + t.project
+	if t.session != "" {
+		again += " --session " + t.session
+	}
+	return again
+}
 
 func (t testTarget) Project() string { return t.project }
 
@@ -214,7 +220,8 @@ func (t testTarget) Where() string { return "project " + t.project }
 
 func (e testEnv) Client() (dynamic.Interface, Target, error) {
 	p, _ := e.cmd.Flags().GetString("project")
-	return e.client, testTarget{project: p}, nil
+	s, _ := e.cmd.Flags().GetString("session")
+	return e.client, testTarget{project: p, session: s}, nil
 }
 
 func (e testEnv) Streams() Streams { return e.streams }
@@ -239,6 +246,7 @@ func run(f *fake, args ...string) result {
 	root := &cobra.Command{Use: "network", SilenceErrors: true, SilenceUsage: true}
 	root.PersistentFlags().StringP("output", "o", outputTable, "")
 	root.PersistentFlags().String("project", "acme-prod", "")
+	root.PersistentFlags().String("session", "", "")
 	root.PersistentFlags().BoolP("yes", "y", false, "")
 	root.AddCommand(NewCommand(func(cmd *cobra.Command) Env { return testEnv{cmd: cmd, client: f.client, streams: streams} }))
 	root.SetOut(&out)
@@ -684,5 +692,73 @@ func TestHelpBeforeOtherFlags(t *testing.T) {
 	f := newFake(t)
 	if r := run(f, "access-rule", "create", "--help", "--issuer", "x"); r.code != ExitOK || !strings.Contains(r.out, "Usage:") {
 		t.Errorf("exit %d %v\n%s", r.code, r.e, r.out)
+	}
+}
+
+func TestARefusalQuotesTheIssuerItNames(t *testing.T) {
+	f := world(t, ruleObj("ci", "prod", "uid-network", "x; touch pwned", "uid-issuer", true))
+	f.judge = refuse("IssuerNotUsable", "issuer is missing")
+	r := run(f, "access-rule", "enable", "ci")
+	var e *Error
+	if r.code != ExitNotReady || !errors.As(r.e, &e) {
+		t.Fatalf("exit %d: %v", r.code, r.e)
+	}
+	if !strings.Contains(e.Fix, "datumctl iam issuer show 'x; touch pwned' --project acme-prod") {
+		t.Errorf("the fix doesn't quote the issuer's name: %s", e.Fix)
+	}
+}
+
+func TestAMissingNetworkHintKeepsTheSession(t *testing.T) {
+	f := world(t)
+	r := run(f, "--session", "s1", "access-rule", "create", "ci", "--issuer", "build-cluster", "--network", "nope", "--claim", "/sub=ci")
+	var e *Error
+	if r.code != ExitNotFound || !errors.As(r.e, &e) {
+		t.Fatalf("exit %d: %v", r.code, r.e)
+	}
+	if !strings.Contains(e.Fix, "datumctl network list --project acme-prod --session s1") {
+		t.Errorf("the fix doesn't name the project and session: %s", e.Fix)
+	}
+}
+
+func TestEnableStopsWhenTheRuleIsRecreated(t *testing.T) {
+	f := world(t, ruleObj("ci", "prod", "uid-network", "build-cluster", "uid-issuer", true))
+	swapped := false
+	f.client.PrependReactor("patch", ruleGVR.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+		if swapped {
+			return false, nil, nil
+		}
+		swapped = true
+		if err := f.client.Tracker().Delete(ruleGVR, namespace, "ci"); err != nil {
+			return true, nil, err
+		}
+		again := ruleObj("ci", "prod", "uid-network", "build-cluster", "uid-issuer", true)
+		again.SetUID("uid-ci-again")
+		again.SetResourceVersion(f.nextRV())
+		if err := f.client.Tracker().Create(ruleGVR, again, namespace); err != nil {
+			return true, nil, err
+		}
+		return true, nil, apierrors.NewConflict(ruleGVR.GroupResource(), "ci", errStr("the object has been modified"))
+	})
+	r := run(f, "access-rule", "enable", "ci")
+	if r.code != ExitConflict || !strings.Contains(r.e.Error(), "deleted and recreated while it was being enabled") {
+		t.Fatalf("exit %d: %v", r.code, r.e)
+	}
+	if d, _, _ := unstructured.NestedBool(f.rule().Object, "spec", "disabled"); !d {
+		t.Errorf("enabled the rule that replaced the one read")
+	}
+}
+
+func TestCreateReportsAChangeMadeWhileItWaits(t *testing.T) {
+	f := world(t)
+	f.judge = func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedSlice(u.Object, []any{
+			map[string]any{"path": "/sub", "operator": "In", "values": []any{"someone-else"}},
+		}, "spec", "claims")
+		u.SetGeneration(u.GetGeneration() + 1)
+		accept(u)
+	}
+	r := run(f, create...)
+	if r.code != ExitConflict || !strings.Contains(r.e.Error(), "a later change to access rule ci undid this one") {
+		t.Fatalf("exit %d: %v", r.code, r.e)
 	}
 }

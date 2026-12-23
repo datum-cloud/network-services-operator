@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -194,7 +195,13 @@ have received them isn't confirmed here.`,
 					return err
 				})
 			}
-			return e.awaitVerdict(ctx, created, timeout, nil)
+			want, err := fromUnstructured(created)
+			if err != nil {
+				return err
+			}
+			return e.awaitVerdict(ctx, created, timeout, func(r *networkingv1alpha.NetworkAccessRule) bool {
+				return equality.Semantic.DeepEqual(r.Spec, want.Spec)
+			})
 		},
 	}
 	f := cmd.Flags()
@@ -262,7 +269,7 @@ func (e *env) issuerUID(ctx context.Context, name string) (string, error) {
 func (e *env) networkUID(ctx context.Context, name string) (string, error) {
 	u, err := e.c.Resource(networkGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", e.refError(err, "network", name, "network-uid", "datumctl network list --project "+e.t.Project())
+		return "", e.refError(err, "network", name, "network-uid", "datumctl network list"+e.t.Again())
 	}
 	return string(u.GetUID()), nil
 }
@@ -411,7 +418,7 @@ func refusedFix(e *env, name string, r *networkingv1alpha.NetworkAccessRule) str
 		"access-rule enable %s%s. Otherwise Connect checks it again by itself, so fix what the message "+
 		"names: if it is about the issuer, see it with: datumctl iam issuer show %s%s. To change the rule's claims, delete "+
 		"it and create it again: datumctl network access-rule delete %s%s, then access-rule create with what the message asks "+
-		"for.", name, e.t.Again(), name, e.t.Again(), r.Spec.IssuerRef.Name, e.t.Again(), name, e.t.Again())
+		"for.", name, e.t.Again(), name, e.t.Again(), ShellQuote(r.Spec.IssuerRef.Name), e.t.Again(), name, e.t.Again())
 }
 
 func verdict(u *unstructured.Unstructured) *metav1.Condition {

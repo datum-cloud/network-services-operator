@@ -1,0 +1,283 @@
+/*
+Copyright © 2026 Datum Technology, Inc. All rights reserved.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+package controller
+
+import (
+	"context"
+	"net/netip"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	cloudv1alpha1 "go.datum.net/galactic/api/cloud/v1alpha1"
+	nsocontroller "go.datum.net/network-services-operator/internal/controller"
+	"go.datum.net/network-services-operator/internal/galactic/identifier"
+)
+
+const (
+	proxyTestNamespace = "edge-system"
+	proxyTestVPCOne    = "AAAAAAAA1"
+	proxyTestVPCTwo    = "BBBBBBBB2"
+)
+
+func proxyTestReconciler(t *testing.T, enabled bool, objects ...client.Object) (*ProxyAttachmentReconciler, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		cloudv1alpha1.AddToScheme, corev1.AddToScheme, discoveryv1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&cloudv1alpha1.VPCAttachment{}).
+		WithObjects(objects...).Build()
+	return &ProxyAttachmentReconciler{
+		Client:        cl,
+		Enabled:       enabled,
+		Namespace:     proxyTestNamespace,
+		PodSelector:   map[string]string{"app": "proxy"},
+		ProxyName:     "envoy",
+		GatewayPrefix: netip.MustParsePrefix("fd00:db8:1::/64"),
+	}, cl
+}
+
+func proxyTestPod(name, node string, created time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: proxyTestNamespace, Labels: map[string]string{"app": "proxy"},
+			CreationTimestamp: metav1.NewTime(created),
+		},
+		Spec: corev1.PodSpec{NodeName: node},
+	}
+}
+
+func proxyTestSlice(name, vpc string) *discoveryv1.EndpointSlice {
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "tenant-ns",
+			Labels: map[string]string{
+				nsocontroller.VPCPodTenantIDLabel:             vpc + "-abc",
+				nsocontroller.VPCEndpointSliceProjectionLabel: "true",
+			},
+		},
+		AddressType: discoveryv1.AddressTypeIPv6,
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"fd00:db8:2::1"}}},
+	}
+}
+
+func reconcileProxy(t *testing.T, r *ProxyAttachmentReconciler) {
+	t.Helper()
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func listProxyAttachments(t *testing.T, cl client.Client) []cloudv1alpha1.VPCAttachment {
+	t.Helper()
+	var list cloudv1alpha1.VPCAttachmentList
+	if err := cl.List(context.Background(), &list, client.InNamespace(proxyTestNamespace)); err != nil {
+		t.Fatal(err)
+	}
+	return list.Items
+}
+
+func TestProxyAttachmentFlagOffCreatesNothing(t *testing.T) {
+	r, cl := proxyTestReconciler(t, false,
+		proxyTestPod("p1", "node-a", time.Now()), proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("flag off created %d attachments", len(got))
+	}
+}
+
+func TestProxyAttachmentCreatedForFirstBackendAndDeletedWithLast(t *testing.T) {
+	slice := proxyTestSlice("s1", proxyTestVPCOne)
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), slice)
+	reconcileProxy(t, r)
+
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 {
+		t.Fatalf("got %d attachments, want 1", len(got))
+	}
+	attachment := got[0]
+	if attachment.Labels[LabelProxy] == "" || len(attachment.Spec.Interface.Addresses) != 1 {
+		t.Fatalf("attachment missing proxy label or address: %+v", attachment)
+	}
+	if attachment.Status.VPC != proxyTestVPCOne || attachment.Status.PodName != "p1" {
+		t.Errorf("status vpc/podName = %q/%q", attachment.Status.VPC, attachment.Status.PodName)
+	}
+	if !identifier.IsProxyAttachment(attachment.Status.VPCAttachment) {
+		t.Errorf("status.vpcAttachment %q is outside the proxy band", attachment.Status.VPCAttachment)
+	}
+
+	if err := cl.Delete(context.Background(), slice); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("last backend removed but %d attachments remain", len(got))
+	}
+}
+
+func TestProxyAttachmentReplacementPodKeepsOneAttachment(t *testing.T) {
+	old := proxyTestPod("p-old", "node-a", time.Now().Add(-time.Hour))
+	r, cl := proxyTestReconciler(t, true, old, proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+	first := listProxyAttachments(t, cl)
+
+	if err := cl.Create(context.Background(), proxyTestPod("p-new", "node-a", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Delete(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Name != first[0].Name {
+		t.Fatalf("replacement changed attachments: %d, first %s", len(got), first[0].Name)
+	}
+	if got[0].Status.PodName != "p-new" {
+		t.Errorf("podName = %q, want p-new", got[0].Status.PodName)
+	}
+	if got[0].Status.VPCAttachment != first[0].Status.VPCAttachment {
+		t.Errorf("identifier changed across replacement")
+	}
+}
+
+func TestProxyAttachmentSeparateNodesAndVPCs(t *testing.T) {
+	r, cl := proxyTestReconciler(t, true,
+		proxyTestPod("p1", "node-a", time.Now()), proxyTestPod("p2", "node-b", time.Now()),
+		proxyTestSlice("s1", proxyTestVPCOne), proxyTestSlice("s2", proxyTestVPCTwo))
+	reconcileProxy(t, r)
+
+	got := listProxyAttachments(t, cl)
+	if len(got) != 4 {
+		t.Fatalf("got %d attachments, want 4", len(got))
+	}
+	names := map[string]struct{}{}
+	addresses := map[string]map[cloudv1alpha1.IPAddress]struct{}{}
+	identifiers := map[string]map[string]struct{}{}
+	for _, attachment := range got {
+		names[attachment.Name] = struct{}{}
+		vpc := attachment.Status.VPC
+		if addresses[vpc] == nil {
+			addresses[vpc] = map[cloudv1alpha1.IPAddress]struct{}{}
+			identifiers[vpc] = map[string]struct{}{}
+		}
+		if _, dup := addresses[vpc][attachment.Spec.Interface.Addresses[0]]; dup {
+			t.Errorf("two proxies in VPC %s share an address", vpc)
+		}
+		if _, dup := identifiers[vpc][attachment.Status.VPCAttachment]; dup {
+			t.Errorf("two proxies in VPC %s share identifier %s", vpc, attachment.Status.VPCAttachment)
+		}
+		addresses[vpc][attachment.Spec.Interface.Addresses[0]] = struct{}{}
+		identifiers[vpc][attachment.Status.VPCAttachment] = struct{}{}
+	}
+	if len(names) != 4 {
+		t.Errorf("attachment names are not distinct: %d", len(names))
+	}
+}
+
+func TestProxyAttachmentNeverWritesStatusNode(t *testing.T) {
+	r, cl := proxyTestReconciler(t, true,
+		proxyTestPod("p1", "node-a", time.Now()), proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+
+	attachment := listProxyAttachments(t, cl)[0]
+	if attachment.Status.Node != "" {
+		t.Fatalf("controller wrote status.node = %q", attachment.Status.Node)
+	}
+	attachment.Status.Node = "dataplane-node"
+	if err := cl.Status().Update(context.Background(), &attachment); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Create(context.Background(), proxyTestPod("p2", "node-a", time.Now().Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+
+	got := listProxyAttachments(t, cl)[0]
+	if got.Status.Node != "dataplane-node" {
+		t.Errorf("status.node = %q, want it untouched", got.Status.Node)
+	}
+	if got.Status.PodName != "p2" {
+		t.Errorf("podName = %q, want p2", got.Status.PodName)
+	}
+}
+
+func TestProxyAttachmentIgnoresBackendsThatWereNotRelayed(t *testing.T) {
+	local := proxyTestSlice("s1", proxyTestVPCOne)
+	delete(local.Labels, nsocontroller.VPCEndpointSliceProjectionLabel)
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), local)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("a cell's own slice created %d attachments", len(got))
+	}
+}
+
+func TestProxyAttachmentAddressCollisionGetsDistinctAddress(t *testing.T) {
+	prefix := netip.MustParsePrefix("fd00:db8:1::/64")
+	taken, err := identifier.ProxyGatewayAddress(prefix, proxyTestVPCOne, "node-a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := &cloudv1alpha1.VPCAttachment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "other", Namespace: proxyTestNamespace,
+			Labels: map[string]string{LabelVPC: proxyTestVPCOne},
+		},
+		Spec: cloudv1alpha1.VPCAttachmentSpec{
+			VPC: cloudv1alpha1.VPCRef{Name: "vpc"},
+			Interface: cloudv1alpha1.VPCAttachmentInterface{
+				Name:      "eth0",
+				Addresses: []cloudv1alpha1.IPAddress{cloudv1alpha1.IPAddress(netip.PrefixFrom(taken, 128).String())},
+			},
+		},
+	}
+	r, cl := proxyTestReconciler(t, true)
+	holder.Labels[LabelProxy] = r.proxyLabelValue()
+	if err := cl.Create(context.Background(), holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Create(context.Background(), proxyTestPod("p1", "node-a", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Create(context.Background(), proxyTestSlice("s1", proxyTestVPCOne)); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+
+	for _, attachment := range listProxyAttachments(t, cl) {
+		if attachment.Name == "other" {
+			continue
+		}
+		if string(attachment.Spec.Interface.Addresses[0]) == netip.PrefixFrom(taken, 128).String() {
+			t.Fatalf("new proxy took the address another proxy holds")
+		}
+	}
+}

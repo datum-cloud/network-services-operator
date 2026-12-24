@@ -127,6 +127,17 @@ func NewCommand() *cobra.Command {
 	return cmd
 }
 
+func buildBackendConnectionDefaults(cfg config.BackendConnectionDefaultsConfig) mutate.BackendConnectionDefaultsConfig {
+	return mutate.BackendConnectionDefaultsConfig{
+		Enabled:             cfg.Enabled,
+		KeepaliveIdleTime:   cfg.KeepaliveIdleTime.Duration,
+		KeepaliveInterval:   cfg.KeepaliveInterval.Duration,
+		KeepaliveProbes:     cfg.KeepaliveProbes,
+		UpstreamIdleTimeout: cfg.UpstreamIdleTimeout.Duration,
+		RetryCount:          cfg.RetryCount,
+	}
+}
+
 // buildLocalReplyConfig assembles the branded error-page configuration for the
 // extension server from the operator's ErrorPageConfig.
 //
@@ -327,9 +338,10 @@ func run(o options) {
 		LocalReply:                buildLocalReplyConfig(serverConfig.Gateway.ErrorPage, log),
 		// The programmed-set debug endpoint is for the test environment only; it
 		// stays off in production unless --enable-programmed-set is passed.
-		EnableProgrammedSet:  o.enableProgrammedSet,
-		UpstreamAddressGuard: o.upstreamAddressGuard,
-		ConnectorKeyBinding:  keyBinding,
+		EnableProgrammedSet:       o.enableProgrammedSet,
+		UpstreamAddressGuard:      o.upstreamAddressGuard,
+		ConnectorKeyBinding:       keyBinding,
+		BackendConnectionDefaults: buildBackendConnectionDefaults(serverConfig.Gateway.BackendConnectionDefaults),
 	}
 
 	// --- gRPC panic recovery interceptor ---

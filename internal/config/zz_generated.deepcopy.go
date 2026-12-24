@@ -485,6 +485,7 @@ func (in *GatewayConfig) DeepCopyInto(out *GatewayConfig) {
 	}
 	in.Coraza.DeepCopyInto(&out.Coraza)
 	out.ErrorPage = in.ErrorPage
+	out.BackendConnectionDefaults = in.BackendConnectionDefaults
 	in.DownstreamClientTraffic.DeepCopyInto(&out.DownstreamClientTraffic)
 	if in.ValidPortNumbers != nil {
 		in, out := &in.ValidPortNumbers, &out.ValidPortNumbers

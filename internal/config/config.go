@@ -1336,6 +1336,11 @@ type GatewayConfig struct {
 	// data plane.
 	ErrorPage ErrorPageConfig `json:"errorPage,omitempty"`
 
+	// BackendConnectionDefaults configures the connection lifetime and retry
+	// defaults the extension server fills in on clusters and routes that
+	// reach a VPC backend (an instance or a NetworkService).
+	BackendConnectionDefaults BackendConnectionDefaultsConfig `json:"backendConnectionDefaults,omitempty"`
+
 	// DownstreamClientTraffic is written into a ClientTrafficPolicy on the HTTPS
 	// listeners of each downstream gateway, so each estate sets how the edge
 	// serves clients. With nothing set, no policy is written, and a policy the
@@ -1730,6 +1735,32 @@ func validateHTTP2Window(field string, size *resource.Quantity) error {
 			field, http2WindowMin, http2WindowMax, size.String())
 	}
 	return nil
+}
+
+// BackendConnectionDefaultsConfig sets keepalive, idle timeout and retry
+// defaults on VPC backends so an instance restart does not leave stale pooled
+// connections returning 503s. Only fields nothing else set are filled in, and a
+// zero value uses the default named on the field.
+type BackendConnectionDefaultsConfig struct {
+	// Enabled toggles the defaults. Off by default.
+	Enabled bool `json:"enabled,omitempty"`
+
+	// KeepaliveIdleTime is the idle time before the first probe. Defaults to 10s.
+	KeepaliveIdleTime metav1.Duration `json:"keepaliveIdleTime,omitempty"`
+
+	// KeepaliveInterval is the time between probes. Defaults to 5s.
+	KeepaliveInterval metav1.Duration `json:"keepaliveInterval,omitempty"`
+
+	// KeepaliveProbes is how many unanswered probes close a connection. Defaults to 3.
+	KeepaliveProbes uint32 `json:"keepaliveProbes,omitempty"`
+
+	// UpstreamIdleTimeout closes a pooled upstream connection idle this long.
+	// Defaults to 60s.
+	UpstreamIdleTimeout metav1.Duration `json:"upstreamIdleTimeout,omitempty"`
+
+	// RetryCount is how many times a GET, HEAD or OPTIONS request is retried
+	// after a reset, a connect failure or a 408. Defaults to 1.
+	RetryCount uint32 `json:"retryCount,omitempty"`
 }
 
 // +k8s:deepcopy-gen=true

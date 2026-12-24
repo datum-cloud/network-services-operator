@@ -433,6 +433,9 @@ func (r *NetworkInterfaceReconciler) allocateAttachmentIdentifier(
 		return "", fmt.Errorf("list VPCAttachments for VPC %s: %w", vpc, err)
 	}
 	for _, attachment := range attachments.Items {
+		if attachment.Namespace == key.Namespace && attachment.Name == key.Name {
+			continue
+		}
 		if attachmentVPC(&attachment) != vpc {
 			continue
 		}

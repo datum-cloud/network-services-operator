@@ -628,4 +628,16 @@ func TestAllocateAttachmentIdentifierSkipsIdentifiersHeldByVPCAttachments(t *tes
 	if got != preferred {
 		t.Fatalf("attachment in another VPC blocked the identifier: got %q, want %q", got, preferred)
 	}
+
+	own := &cloudv1alpha1.VPCAttachment{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	own.Status.VPC = "1"
+	own.Status.VPCAttachment = preferred
+	r, _ = nadTestReconciler(t, own)
+	got, err = r.allocateAttachmentIdentifier(context.Background(), "1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != preferred {
+		t.Fatalf("own attachment counted as taken: got %q, want %q", got, preferred)
+	}
 }

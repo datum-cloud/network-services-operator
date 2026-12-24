@@ -31,6 +31,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	cloudv1alpha1 "go.datum.net/galactic/api/cloud/v1alpha1"
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
@@ -532,5 +533,231 @@ func TestProxyAttachmentGraceDeleteConflictRetriesWithoutDeleting(t *testing.T) 
 	}
 	if got := listProxyAttachments(t, cl); len(got) != 1 {
 		t.Fatalf("attachment deleted despite a changed resourceVersion: %d remain", len(got))
+	}
+}
+
+// proxyTestAdvancePastGrace moves the test clock beyond the deletion grace
+// period and restores it when the test ends.
+func proxyTestAdvancePastGrace(t *testing.T) {
+	t.Helper()
+	*proxyTestClock = proxyTestClock.Add(proxyTestGrace + time.Second)
+	t.Cleanup(func() { *proxyTestClock = proxyTestClock.Add(-proxyTestGrace - time.Second) })
+}
+
+func proxyTestForeignAttachment(name, namespace string, labels map[string]string) *cloudv1alpha1.VPCAttachment {
+	return &cloudv1alpha1.VPCAttachment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
+		Spec: cloudv1alpha1.VPCAttachmentSpec{
+			VPC: cloudv1alpha1.VPCRef{Name: "vpc-000000001"},
+			Interface: cloudv1alpha1.VPCAttachmentInterface{
+				Name: "eth0", Mode: cloudv1alpha1.VPCAttachmentInterfaceModeNetns,
+				Addresses: []cloudv1alpha1.IPAddress{"fd00:db8:9::1/128"},
+			},
+		},
+	}
+}
+
+// TestProxyAttachmentNeverTouchesAttachmentsItDoesNotOwn guards the filter that
+// keeps the controller from retiring workload attachments, another fleet's
+// attachments, or same-labelled attachments outside the proxy namespace.
+func TestProxyAttachmentNeverTouchesAttachmentsItDoesNotOwn(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
+			other := (&ProxyAttachmentReconciler{ProxyName: "other-fleet"}).proxyLabelValue()
+			mine := (&ProxyAttachmentReconciler{ProxyName: "envoy"}).proxyLabelValue()
+			foreign := []client.Object{
+				proxyTestForeignAttachment("workload", proxyTestNamespace, map[string]string{LabelVPC: proxyTestVPCOne}),
+				proxyTestForeignAttachment("unlabelled", proxyTestNamespace, nil),
+				proxyTestForeignAttachment("other-fleet", proxyTestNamespace, map[string]string{LabelProxy: other}),
+				proxyTestForeignAttachment("other-namespace", "elsewhere", map[string]string{LabelProxy: mine}),
+			}
+			objects := append([]client.Object{proxyTestPod("p1", "node-a", time.Now())}, foreign...)
+			r, cl := proxyTestReconciler(t, enabled, objects...)
+
+			reconcileProxy(t, r)
+			proxyTestAdvancePastGrace(t)
+			reconcileProxy(t, r)
+			proxyTestAdvancePastGrace(t)
+			reconcileProxy(t, r)
+
+			var list cloudv1alpha1.VPCAttachmentList
+			if err := cl.List(context.Background(), &list); err != nil {
+				t.Fatal(err)
+			}
+			held := map[string]cloudv1alpha1.VPCAttachment{}
+			for _, attachment := range list.Items {
+				held[attachment.Name] = attachment
+			}
+			for _, want := range foreign {
+				got, ok := held[want.GetName()]
+				if !ok {
+					t.Errorf("attachment %s was deleted", want.GetName())
+					continue
+				}
+				if _, marked := got.Annotations[AnnotationPendingDeletion]; marked {
+					t.Errorf("attachment %s was marked for deletion", want.GetName())
+				}
+			}
+		})
+	}
+}
+
+// TestProxyAttachmentOneVPCFailingDoesNotStopTheRest covers a VPC whose
+// identifier cannot become an object name: the other VPCs still get their
+// attachments and an unwanted attachment is still retired, and the error is
+// reported.
+func TestProxyAttachmentOneVPCFailingDoesNotStopTheRest(t *testing.T) {
+	const oversizedVPC = "zzzzzzzzz"
+	bad, good := proxyTestSlice("s-bad", oversizedVPC), proxyTestSlice("s-good", proxyTestVPCTwo)
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), bad, good)
+
+	stale := proxyTestForeignAttachment("stale", proxyTestNamespace, map[string]string{
+		LabelProxy: r.proxyLabelValue(), LabelVPC: proxyTestVPCOne,
+	})
+	stale.Annotations = map[string]string{
+		AnnotationPendingDeletion: proxyTestClock.Add(-time.Hour).UTC().Format(time.RFC3339),
+	}
+	if err := cl.Create(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err == nil {
+		t.Fatal("reconcile reported no error for a VPC identifier that cannot be converted")
+	}
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Labels[LabelVPC] != proxyTestVPCTwo {
+		t.Fatalf("attachments = %v, want only the one for VPC %s", got, proxyTestVPCTwo)
+	}
+}
+
+func TestProxyAttachmentSkipsFinishedPods(t *testing.T) {
+	for _, phase := range []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed} {
+		t.Run(string(phase), func(t *testing.T) {
+			pod := proxyTestPod("p1", "node-a", time.Now())
+			pod.Status.Phase = phase
+			r, cl := proxyTestReconciler(t, true, pod, proxyTestSlice("s1", proxyTestVPCOne))
+			reconcileProxy(t, r)
+			if got := listProxyAttachments(t, cl); len(got) != 0 {
+				t.Fatalf("a %s pod got %d attachments", phase, len(got))
+			}
+		})
+	}
+}
+
+func TestProxyAttachmentPrefersPodThatIsNotTerminating(t *testing.T) {
+	ready := []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	terminating := proxyTestPod("terminating", "node-a", time.Now())
+	terminating.Status.Conditions = ready
+	terminating.Finalizers = []string{"test/hold"}
+	now := metav1.NewTime(time.Now())
+	terminating.DeletionTimestamp = &now
+	successor := proxyTestPod("successor", "node-a", time.Now().Add(-time.Hour))
+	r, cl := proxyTestReconciler(t, true, terminating, successor, proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Status.PodName != "successor" {
+		t.Fatalf("attachment = %+v, want it held by the pod that is not terminating", got)
+	}
+}
+
+func TestProxyAttachmentIgnoresRoutesBeingDeleted(t *testing.T) {
+	slice := proxyTestSlice("s1", proxyTestVPCOne)
+	slice.Annotations = map[string]string{"test/unrouted": "true"}
+	route := proxyTestRoute(slice)
+	route.Finalizers = []string{"test/hold"}
+	now := metav1.NewTime(time.Now())
+	route.DeletionTimestamp = &now
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), slice, route)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("a route being deleted created %d attachments", len(got))
+	}
+}
+
+// proxyTestNetworkServiceRoute is a route whose one backend is a networkService.
+func proxyTestNetworkServiceRoute() *networkingv1alpha.HTTPProxy {
+	return &networkingv1alpha.HTTPProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "nsvc-route", Namespace: "tenant-ns"},
+		Spec: networkingv1alpha.HTTPProxySpec{Rules: []networkingv1alpha.HTTPProxyRule{{
+			Backends: []networkingv1alpha.HTTPProxyRuleBackend{{
+				NetworkService: &networkingv1alpha.NetworkServiceBackendRef{Name: "svc", Port: "http"},
+			}},
+		}}},
+	}
+}
+
+// proxyTestMemberSlice is the edge copy of the slice built for the
+// networkService backend of proxyTestNetworkServiceRoute. It carries the member
+// addresses and the upstream-owner label, and no tenant id.
+func proxyTestMemberSlice() *discoveryv1.EndpointSlice {
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "nsvc-members", Namespace: "tenant-ns",
+			Labels:      map[string]string{downstreamclient.UpstreamOwnerNameLabel: "nsvc-route-0-0"},
+			Annotations: map[string]string{"test/unrouted": "true"},
+		},
+		AddressType: discoveryv1.AddressTypeIPv6,
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"fd00:db8:2::1"}}},
+	}
+}
+
+// TestProxyAttachmentFollowsBackendSliceArrivingAfterMemberSlice replays the
+// order that left the controller asleep: the member slice arrives first and
+// resolves to nothing, then the slice that carries the tenant arrives. Each
+// arrival must pass the watch filter, and the second must produce the
+// attachment.
+func TestProxyAttachmentFollowsBackendSliceArrivingAfterMemberSlice(t *testing.T) {
+	member := proxyTestMemberSlice()
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), proxyTestNetworkServiceRoute(), member)
+	wakes := proxySliceInputPredicate()
+
+	if !wakes.Create(event.CreateEvent{Object: member}) {
+		t.Error("the member slice, which carries only the upstream-owner label, does not wake the controller")
+	}
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("member slice alone created %d attachments", len(got))
+	}
+
+	backend := proxyTestSlice("backend", proxyTestVPCOne)
+	backend.Annotations = map[string]string{"test/unrouted": "true"}
+	if !wakes.Create(event.CreateEvent{Object: backend}) {
+		t.Error("the slice carrying the tenant id does not wake the controller")
+	}
+	if err := cl.Create(context.Background(), backend); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 || got[0].Labels[LabelVPC] != proxyTestVPCOne {
+		t.Fatalf("attachments = %v, want one for VPC %s once the backend slice arrived", got, proxyTestVPCOne)
+	}
+}
+
+func TestProxySliceInputPredicateIgnoresUnrelatedSlices(t *testing.T) {
+	unrelated := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{
+		Name: "kube-dns", Namespace: "kube-system", Labels: map[string]string{"k8s-app": "kube-dns"},
+	}}
+	if proxySliceInputPredicate().Create(event.CreateEvent{Object: unrelated}) {
+		t.Error("a slice with neither the tenant-id nor the upstream-owner label wakes the controller")
+	}
+}
+
+func TestProxyNamespacePredicateWakesOnClusterLabelChange(t *testing.T) {
+	namespace := func(cluster string) *corev1.Namespace {
+		labels := map[string]string{}
+		if cluster != "" {
+			labels[downstreamclient.UpstreamOwnerClusterNameLabel] = cluster
+		}
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-ns", Labels: labels}}
+	}
+	wakes := proxyNamespacePredicate()
+	if !wakes.Update(event.UpdateEvent{ObjectOld: namespace(""), ObjectNew: namespace("cluster-a")}) {
+		t.Error("labelling a namespace with its cluster does not wake the controller")
+	}
+	if !wakes.Update(event.UpdateEvent{ObjectOld: namespace("cluster-a"), ObjectNew: namespace("cluster-b")}) {
+		t.Error("changing a namespace's cluster label does not wake the controller")
+	}
+	if wakes.Update(event.UpdateEvent{ObjectOld: namespace("cluster-a"), ObjectNew: namespace("cluster-a")}) {
+		t.Error("an update that leaves the cluster label alone wakes the controller")
 	}
 }

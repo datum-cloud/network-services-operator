@@ -73,11 +73,26 @@ sides see every attachment and the clash is closed on a cluster. Two clusters
 can still pick the same value in a VPC, which is harmless because an attachment
 is local to its cluster.
 
+### Orphaned attachments
+
+Attachments carry no owner reference. The controller finds its own by namespace
+and by the value of the `galactic.datumapis.com/proxy` label, which is a hash of
+`proxyName`. Changing `namespace` or `proxyName`, or turning
+`galactic.enabled` off, leaves the attachments of the earlier settings in place
+with their VPC access, because no controller looks for them any more. Before
+making such a change, set `galactic.proxyAttachments.enabled` to false and wait
+for the grace period so the controller removes them. Afterwards, sweep any that
+remain: list `VPCAttachment`s with the label key `galactic.datumapis.com/proxy`
+and delete the ones that no running configuration owns.
+
 ### Gateway address
 
 Addresses are `/128` host addresses drawn from
 `galactic.proxyAttachments.gatewayAddressPrefix`, derived from a hash of the VPC,
-node and attempt. An attachment keeps the address it was created with. A new
+node and attempt. The prefix must be unique per cell. The hash takes only the VPC and node name,
+so two cells that share a node name and a `gatewayAddressPrefix` derive the same
+`/128` in a VPC. Give each cell its own prefix, or make sure node names are
+unique across cells. An attachment keeps the address it was created with. A new
 attachment skips any address another proxy attachment in the same VPC holds, so
 two proxies in one VPC never share an address. The same address in different
 VPCs is allowed, because each VPC has its own VRF.
@@ -93,6 +108,20 @@ proxy namespace by its own filter, not by RBAC.
 
 The `VPCAttachment` CRD (`galactic.datumapis.com`) is not vendored here. The
 Galactic install on the edge cluster provides it.
+
+## When the controller reconciles
+
+Desired state is global to the cluster, so every event maps to one request. The
+controller watches the inputs the extension server's VPC binding resolves a
+route from, and wakes on the same events: HTTPProxy replicas, proxy pods,
+EndpointSlices that carry the tenant-id label or the upstream-owner label (the
+edge copy of the slice built for a networkService backend carries only the
+latter), and Namespaces, because whether a copy of a slice from another cell is
+trusted depends on the namespace's cluster label. Proxy pods are read through a
+cache limited to the proxy namespace and pod selector. A failure for one VPC
+(an identifier over 48 bits, an exhausted identifier band or gateway prefix) is
+reported at the end of the pass and does not stop the other VPCs or the
+deletion of attachments no longer wanted.
 
 ## Scope: which VPCs a proxy is attached to
 

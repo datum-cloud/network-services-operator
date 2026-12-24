@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -776,13 +777,20 @@ func (r *InternalDNSReadinessReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	projectClient := projectCluster.GetClient()
-	projectContext := &networkingv1alpha.NetworkContext{}
 	key := client.ObjectKey{Namespace: routing.projectNamespace, Name: hubContext.Name}
-	if err := projectClient.Get(ctx, key, projectContext); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	return r.publish(ctx, projectClient, projectContext, hubContext)
+	var reader client.Reader = projectCluster.GetClient()
+	var result ctrl.Result
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		projectContext := &networkingv1alpha.NetworkContext{}
+		if err := reader.Get(ctx, key, projectContext); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		reader = projectCluster.GetAPIReader()
+		var publishErr error
+		result, publishErr = r.publish(ctx, projectCluster.GetClient(), projectContext, hubContext)
+		return publishErr
+	})
+	return result, err
 }
 
 func (r *InternalDNSReadinessReconciler) publish(
@@ -811,7 +819,10 @@ func (r *InternalDNSReadinessReconciler) publish(
 		// so check again rather than wait for a hub event.
 		condition.Reason = networkingv1alpha.NetworkContextDNSReadyReasonDisabled
 		condition.Message = "DNS is turned off for this network"
-		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, r.updateProject(ctx, cl, projectContext, nil, condition)
+		if err := r.updateProject(ctx, cl, projectContext, nil, condition); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, nil
 	}
 
 	access := hubContext.Status.DNSAccess
@@ -833,15 +844,19 @@ func (r *InternalDNSReadinessReconciler) publish(
 			condition.Reason = hubCondition.Reason
 			condition.Message = hubCondition.Message
 		}
-		err := r.updateProject(ctx, cl, projectContext, retainedDNSSettings(projectContext.Spec.DNS, intent), condition)
-		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, err
+		if err := r.updateProject(ctx, cl, projectContext, retainedDNSSettings(projectContext.Spec.DNS, intent), condition); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, nil
 	}
-	err = r.updateProject(ctx, cl, projectContext, intent, metav1.Condition{
+	if err := r.updateProject(ctx, cl, projectContext, intent, metav1.Condition{
 		Type: networkingv1alpha.NetworkContextDNSReady, Status: metav1.ConditionTrue,
 		Reason:  networkingv1alpha.NetworkContextDNSReadyReasonReady,
 		Message: "DNS configuration and private network programming are current",
-	})
-	return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, err
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: internalDNSRetryInterval}, nil
 }
 
 func (r *InternalDNSReadinessReconciler) updateProject(
@@ -851,7 +866,6 @@ func (r *InternalDNSReadinessReconciler) updateProject(
 	settings *networkingv1alpha.NetworkDNSSettings,
 	condition metav1.Condition,
 ) error {
-	var errs []error
 	if !equalDNSSettings(networkContext.Spec.DNS, settings) {
 		patch := client.MergeFrom(networkContext.DeepCopy())
 		networkContext.Spec.DNS = settings
@@ -861,11 +875,9 @@ func (r *InternalDNSReadinessReconciler) updateProject(
 	}
 	condition.ObservedGeneration = networkContext.Generation
 	if apimeta.SetStatusCondition(&networkContext.Status.Conditions, condition) {
-		if err := cl.Status().Update(ctx, networkContext); err != nil {
-			errs = append(errs, err)
-		}
+		return cl.Status().Update(ctx, networkContext)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func (r *InternalDNSReadinessReconciler) SetupWithManager(mgr manager.Manager) error {

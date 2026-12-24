@@ -1619,7 +1619,7 @@ func (r *GatewayReconciler) ensureHostnamesClaimed(
 				// Still in use
 				continue
 			}
-			if err := downstreamClusterClient.Delete(ctx, &configMap); err != nil {
+			if err := downstreamClusterClient.Delete(ctx, &configMap); client.IgnoreNotFound(err) != nil {
 				return nil, nil, nil, fmt.Errorf("failed to delete hostname claim configmap: %w", err)
 			}
 		}
@@ -3181,11 +3181,12 @@ func reportRouteConfigError(
 			}
 			continue
 		}
-		route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{
+		parent := gatewayv1.RouteParentStatus{
 			ControllerName: gatewayv1.GatewayController(controllerName),
 			ParentRef:      intended,
-			Conditions:     []metav1.Condition{condition},
-		})
+		}
+		apimeta.SetStatusCondition(&parent.Conditions, condition)
+		route.Status.Parents = append(route.Status.Parents, parent)
 		changed = true
 	}
 	if prunedOwnParentStatuses(route, upstreamGateway, controllerName) {

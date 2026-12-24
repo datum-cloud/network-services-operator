@@ -17,13 +17,27 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 )
 
 func TestHTTPRouteGC(t *testing.T) {
+	forbidden := apierrors.NewForbidden(endpointSlices, "slice", nil)
+	for name, tc := range map[string]struct {
+		deleteErr error
+		wantErr   error
+	}{
+		"the slice is deleted":                 {},
+		"the slice went after it was read":     {deleteErr: apierrors.NewNotFound(endpointSlices, "slice")},
+		"a refused delete keeps the finalizer": {deleteErr: forbidden, wantErr: forbidden},
+	} {
+		t.Run(name, func(t *testing.T) { testHTTPRouteGC(t, tc.deleteErr, tc.wantErr) })
+	}
+}
 
+func testHTTPRouteGC(t *testing.T, deleteErr, wantErr error) {
 	testScheme := runtime.NewScheme()
 	assert.NoError(t, scheme.AddToScheme(testScheme))
 	assert.NoError(t, gatewayv1.Install(testScheme))
@@ -84,6 +98,14 @@ func TestHTTPRouteGC(t *testing.T) {
 	fakeDownstreamClient := fake.NewClientBuilder().
 		WithScheme(testScheme).
 		WithObjects(downstreamEndpointSlice).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*discoveryv1.EndpointSlice); ok && deleteErr != nil {
+					return deleteErr
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).
 		Build()
 
 	ctx := context.Background()
@@ -107,11 +129,19 @@ func TestHTTPRouteGC(t *testing.T) {
 			},
 		},
 	)
+	if wantErr != nil {
+		assert.ErrorIs(t, err, wantErr)
+		assert.NoError(t, fakeUpstreamClient.Get(ctx, client.ObjectKeyFromObject(upstreamHTTPRoute), &gatewayv1.HTTPRoute{}))
+		return
+	}
 	assert.NoError(t, err, "reconcile failed")
 
 	err = fakeUpstreamClient.Get(ctx, client.ObjectKeyFromObject(upstreamHTTPRoute), &gatewayv1.HTTPRoute{})
 	assert.True(t, apierrors.IsNotFound(err))
 
+	if deleteErr != nil {
+		return
+	}
 	err = fakeDownstreamClient.Get(ctx, client.ObjectKeyFromObject(downstreamEndpointSlice), &discoveryv1.EndpointSlice{})
 	assert.True(t, apierrors.IsNotFound(err))
 }

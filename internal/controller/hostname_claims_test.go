@@ -20,6 +20,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
@@ -258,6 +259,27 @@ func TestSubtreeAwareHostnameClaims(t *testing.T) {
 		var claim corev1.ConfigMap
 		err := downstream.Get(context.Background(), client.ObjectKey{Namespace: claimsNamespace, Name: hostnameClaimName("*.s3.example.com")}, &claim)
 		assert.True(t, err != nil && client.IgnoreNotFound(err) == nil)
+	})
+
+	t.Run("a removed hostname whose claim is already gone is not an error", func(t *testing.T) {
+		t.Parallel()
+		deletes := 0
+		downstream := interceptor.NewClient(
+			claimsDownstream(t, claimFor("project-a", "old.example.com", earlier)).(client.WithWatch),
+			interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deletes++
+				if err := cl.Delete(ctx, obj, opts...); err != nil {
+					return err
+				}
+				return cl.Delete(ctx, obj, opts...)
+			}},
+		)
+
+		claimed, refused := claimHostnames(t, true, "project-a", downstream, "www.example.com")
+
+		assert.Equal(t, 1, deletes)
+		assert.Empty(t, refused)
+		assert.Equal(t, []string{"www.example.com"}, claimed)
 	})
 
 	t.Run("with the certificate service off claims stay exact-name only", func(t *testing.T) {

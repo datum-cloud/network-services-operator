@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -272,6 +273,26 @@ func TestEnsureDownstreamGatewayHTTPRoutesStatusFitsInstalledSchema(t *testing.T
 		require.Len(t, route.Status.Parents, 1)
 		require.EqualValues(t, "stale-reported", route.Status.Parents[0].ParentRef.Name)
 		requireAccepted(t, route.Status.Parents[0])
+	})
+
+	t.Run("a route mistake is reported on a route with no status yet", func(t *testing.T) {
+		gateway := newGateway(testConfig, upstreamNamespace.Name, "wrong-port")
+		gateway.UID = ""
+		require.NoError(t, upstreamClient.Create(ctx, gateway))
+		require.NoError(t, downstreamClient.Create(ctx, newGateway(testConfig, downstreamNamespaceName, "wrong-port")))
+		require.NoError(t, upstreamClient.Create(ctx, backendSlice("present")))
+		route := routeToEndpointSlice("wrong-port", "present")
+		route.UID = ""
+		route.Spec.ParentRefs = []gatewayv1.ParentReference{{Name: "wrong-port"}}
+		route.Spec.Rules[0].BackendRefs[0].Port = ptr.To(gatewayv1.PortNumber(9999))
+		require.NoError(t, upstreamClient.Create(ctx, route))
+
+		reported := reconcile(t, "wrong-port")
+		require.Len(t, reported.Status.Parents, 1)
+		condition := resolvedRefsOf(reported.Status.Parents[0])
+		require.NotNil(t, condition)
+		require.Equal(t, routeReasonPortNotFound, condition.Reason)
+		require.False(t, condition.LastTransitionTime.IsZero())
 	})
 
 	t.Run("another controller's parent survives removal of a conditionless parent", func(t *testing.T) {

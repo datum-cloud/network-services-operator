@@ -115,12 +115,23 @@ const (
 	// the opposite of anything being available to serve.
 	NetworkInterfaceHolderAvailable = "HolderAvailable"
 
+	// NetworkInterfaceAddressesReleased is written only while the interface is
+	// being deleted. It is False with reason ReleaseBlocked when an address
+	// cannot be handed back to IPAM and the deletion is held open on it.
+	NetworkInterfaceAddressesReleased = "AddressesReleased"
+
 	// NetworkInterfaceDNSConfigured is reported by the provider after applying
 	// the current settings in spec.dns to the workload.
 	NetworkInterfaceDNSConfigured = "DNSConfigured"
 )
 
 const (
+	// NetworkInterfaceReasonReleaseBlocked means IPAM keeps refusing to free an
+	// address, so the deletion waits on it. Removing the
+	// pending-allocation-release annotation lets the deletion finish and leaves
+	// the address for an operator to reclaim.
+	NetworkInterfaceReasonReleaseBlocked = "ReleaseBlocked"
+
 	// NetworkInterfaceReasonHolderAvailable is what a holder reports on
 	// HolderAvailable once it is serving.
 	NetworkInterfaceReasonHolderAvailable = "HolderAvailable"

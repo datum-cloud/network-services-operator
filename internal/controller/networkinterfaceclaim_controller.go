@@ -1726,7 +1726,7 @@ func (r *NetworkInterfaceClaimReconciler) releaseIPClaims(
 		}
 		if err := releaseRetainedAllocation(ctx, ipamClient, routing.projectNamespace,
 			&ipamv1alpha1.LocalRef{Name: allocation}); err != nil {
-			reportBlockedAllocationRelease(recorder, holder, allocation, err)
+			reportBlockedAllocationRelease(ctx, cl, recorder, holder, allocation, err)
 			errs = append(errs, err)
 			continue
 		}
@@ -1773,23 +1773,66 @@ func setPendingAllocationRelease(
 		annotations[pendingAllocationReleaseAnnotation] = strings.Join(updated, ",")
 	}
 	holder.SetAnnotations(annotations)
-	if err := cl.Patch(ctx, holder, client.MergeFrom(base)); err != nil {
+	// The list is read-modify-write, so a retry from a stale cache would
+	// overwrite a family's entry and then drop its address. The lock turns that
+	// into a conflict and a fresh read.
+	if err := cl.Patch(ctx, holder, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		holder.SetAnnotations(base.GetAnnotations())
 		return fmt.Errorf("failed recording pending release of IPAllocation %q: %w", allocation, err)
 	}
 	return nil
 }
 
+// reportBlockedAllocationRelease says a release is stuck, on the holder's
+// status as well as in an event, because events expire long before a stuck
+// deletion is usually noticed.
 func reportBlockedAllocationRelease(
+	ctx context.Context,
+	cl client.Client,
 	recorder events.EventRecorder,
 	holder client.Object,
 	allocation string,
 	err error,
 ) {
-	if recorder == nil {
+	message := fmt.Sprintf("IPAllocation %q still holds an address and the release will be retried: %v. "+
+		"To let the deletion finish without it, remove the %s annotation; "+
+		"the address then stays allocated until an operator reclaims it.",
+		allocation, err, pendingAllocationReleaseAnnotation)
+
+	if recorder != nil {
+		recorder.Eventf(holder, nil, corev1.EventTypeWarning, "AllocationReleaseBlocked", "ReleaseAllocation",
+			"%s", message)
+	}
+
+	var conditions *[]metav1.Condition
+	var conditionType string
+	var generation int64
+	switch h := holder.(type) {
+	case *networkingv1alpha.NetworkInterface:
+		conditions, conditionType, generation = &h.Status.Conditions,
+			networkingv1alpha.NetworkInterfaceAddressesReleased, h.Generation
+	case *networkingv1alpha.NetworkInterfaceClaim:
+		conditions, conditionType, generation = &h.Status.Conditions,
+			networkingv1alpha.NetworkInterfaceClaimReady, h.Generation
+	default:
 		return
 	}
-	recorder.Eventf(holder, nil, corev1.EventTypeWarning, "AllocationReleaseBlocked", "ReleaseAllocation",
-		"IPAllocation %q still holds an address and will be retried: %v", allocation, err)
+	reason := networkingv1alpha.NetworkInterfaceReasonReleaseBlocked
+	if conditionType == networkingv1alpha.NetworkInterfaceClaimReady {
+		reason = networkingv1alpha.NetworkInterfaceClaimReasonReleaseBlocked
+	}
+	if !apimeta.SetStatusCondition(conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		ObservedGeneration: generation,
+		Message:            message,
+	}) {
+		return
+	}
+	if statusErr := cl.Status().Update(ctx, holder); statusErr != nil {
+		log.FromContext(ctx).Error(statusErr, "failed recording blocked release on status")
+	}
 }
 
 // releaseRetainedAllocation hands back the address an IPClaim deletion left

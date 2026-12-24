@@ -429,7 +429,7 @@ func (r *NetworkInterfaceReconciler) allocateAttachmentIdentifier(
 	}
 
 	var attachments cloudv1alpha1.VPCAttachmentList
-	if err := r.Client.List(ctx, &attachments); err != nil {
+	if err := r.List(ctx, &attachments); err != nil {
 		return "", fmt.Errorf("list VPCAttachments for VPC %s: %w", vpc, err)
 	}
 	for _, attachment := range attachments.Items {

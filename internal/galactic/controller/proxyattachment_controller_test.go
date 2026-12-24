@@ -88,10 +88,7 @@ func proxyTestSlice(name, vpc string) *discoveryv1.EndpointSlice {
 	return &discoveryv1.EndpointSlice{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "tenant-ns",
-			Labels: map[string]string{
-				nsocontroller.VPCPodTenantIDLabel:             vpc + "-abc",
-				nsocontroller.VPCEndpointSliceProjectionLabel: "true",
-			},
+			Labels: map[string]string{nsocontroller.VPCPodTenantIDLabel: vpc + "-abc"},
 		},
 		AddressType: discoveryv1.AddressTypeIPv6,
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"fd00:db8:2::1"}}},
@@ -348,13 +345,58 @@ func TestProxyAttachmentNeverWritesStatusNode(t *testing.T) {
 	}
 }
 
-func TestProxyAttachmentIgnoresBackendsThatWereNotRelayed(t *testing.T) {
-	local := proxyTestSlice("s1", proxyTestVPCOne)
-	delete(local.Labels, nsocontroller.VPCEndpointSliceProjectionLabel)
-	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), local)
+func TestProxyAttachmentIgnoresProjectedCopies(t *testing.T) {
+	copied := proxyTestSlice("s1", proxyTestVPCOne)
+	copied.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] = "true"
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), copied)
 	reconcileProxy(t, r)
 	if got := listProxyAttachments(t, cl); len(got) != 0 {
-		t.Fatalf("a cell's own slice created %d attachments", len(got))
+		t.Fatalf("a projected copy created %d attachments", len(got))
+	}
+}
+
+func TestProxyAttachmentStaysWithReadyPodDuringSurge(t *testing.T) {
+	old := proxyTestPod("old", "node-a", time.Now().Add(-time.Hour))
+	old.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	surge := proxyTestPod("surge", "node-a", time.Now())
+	r, cl := proxyTestReconciler(t, true, old, surge, proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Status.PodName != "old" {
+		t.Fatalf("attachment = %+v, want one held by the ready pod", got)
+	}
+
+	surge.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if err := cl.Status().Update(context.Background(), surge); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	got = listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Status.PodName != "surge" {
+		t.Fatalf("attachment = %+v, want it handed to the newest ready pod", got)
+	}
+}
+
+func TestProxyAttachmentTurnedOffDeletesLeftoversAfterGracePeriod(t *testing.T) {
+	pod, slice := proxyTestPod("p1", "node-a", time.Now()), proxyTestSlice("s1", proxyTestVPCOne)
+	r, cl := proxyTestReconciler(t, true, pod, slice)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 {
+		t.Fatalf("got %d attachments, want 1", len(got))
+	}
+
+	r.Enabled = false
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 {
+		t.Fatalf("attachment deleted inside the grace period: %d left", len(got))
+	}
+
+	*proxyTestClock = proxyTestClock.Add(proxyTestGrace + time.Second)
+	t.Cleanup(func() { *proxyTestClock = proxyTestClock.Add(-proxyTestGrace - time.Second) })
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("%d attachments left after the flag was turned off", len(got))
 	}
 }
 

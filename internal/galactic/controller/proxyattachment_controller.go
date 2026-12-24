@@ -36,7 +36,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -56,16 +55,19 @@ const (
 	AnnotationPendingDeletion = "galactic.datumapis.com/proxy-pending-deletion"
 
 	proxyAttachmentRequestName = "proxy-attachments"
-	karmadaManagedLabel        = "karmada.io/managed"
 	maxProxyAllocationAttempts = 64
 )
 
 // ProxyAttachmentReconciler keeps one VPCAttachment per proxy node and VPC
-// that has a backend. Desired state is global to the fleet, so every event maps
-// to one request.
+// that has a backend. It runs in the cell process, so the proxy pods, the
+// workload backends and the attachments all live on the one cluster the
+// manager's client points at. Desired state is global to that cluster, so every
+// event maps to one request.
+//
+// With Enabled false the reconciler wants no attachments, so it deletes the
+// ones an earlier run created, after the grace period.
 type ProxyAttachmentReconciler struct {
-	Client            client.Client
-	DownstreamCluster cluster.Cluster
+	Client client.Client
 
 	Enabled             bool
 	Namespace           string
@@ -79,23 +81,24 @@ type ProxyAttachmentReconciler struct {
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
-// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=vpcattachments,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=vpcattachments/status,verbs=get;update;patch
+//
+// VPCAttachment access is the grant the NetworkInterface reconciler already
+// declares for this role.
 
 func (r *ProxyAttachmentReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	if !r.Enabled {
-		return ctrl.Result{}, nil
-	}
 	logger := log.FromContext(ctx)
 	now := r.now()
 
-	nodes, err := r.proxyPods(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	vpcs, err := r.backendVPCs(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
+	nodes := map[string]*corev1.Pod{}
+	vpcs := map[string]struct{}{}
+	if r.Enabled {
+		var err error
+		if nodes, err = r.proxyPods(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
+		if vpcs, err = r.backendVPCs(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	var existing cloudv1alpha1.VPCAttachmentList
@@ -355,14 +358,30 @@ func (r *ProxyAttachmentReconciler) proxyPods(ctx context.Context) (map[string]*
 	return nodes, nil
 }
 
+// preferPod reports whether candidate should hold a node's attachment instead
+// of current. A pod that is going away loses to one that is not, and a pod that
+// is not Ready loses to one that is, so a surge rollout leaves the attachment
+// on the pod still serving until its replacement passes readiness.
 func preferPod(candidate, current *corev1.Pod) bool {
 	if candidate.DeletionTimestamp.IsZero() != current.DeletionTimestamp.IsZero() {
 		return candidate.DeletionTimestamp.IsZero()
+	}
+	if ready, currentReady := podReady(candidate), podReady(current); ready != currentReady {
+		return ready
 	}
 	if !candidate.CreationTimestamp.Equal(&current.CreationTimestamp) {
 		return current.CreationTimestamp.Before(&candidate.CreationTimestamp)
 	}
 	return candidate.Name > current.Name
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func (r *ProxyAttachmentReconciler) backendVPCs(ctx context.Context) (map[string]struct{}, error) {
@@ -373,7 +392,7 @@ func (r *ProxyAttachmentReconciler) backendVPCs(ctx context.Context) (map[string
 	vpcs := map[string]struct{}{}
 	for i := range slices.Items {
 		slice := &slices.Items[i]
-		if !isRelayedBackend(slice) {
+		if !isBackend(slice) {
 			continue
 		}
 		vpc, _, ok := identifier.ParseTenantIdentifier(slice.Labels[nsocontroller.VPCPodTenantIDLabel])
@@ -385,12 +404,14 @@ func (r *ProxyAttachmentReconciler) backendVPCs(ctx context.Context) (map[string
 	return vpcs, nil
 }
 
-func isRelayedBackend(slice *discoveryv1.EndpointSlice) bool {
+// isBackend reports whether slice holds a workload backend of this cluster.
+// Copies the write-back published for the hub carry the projection label and
+// are not backends here.
+func isBackend(slice *discoveryv1.EndpointSlice) bool {
 	if !slice.DeletionTimestamp.IsZero() || len(slice.Endpoints) == 0 {
 		return false
 	}
-	return slice.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] == "true" ||
-		slice.Labels[karmadaManagedLabel] == "true"
+	return slice.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] != "true"
 }
 
 func (r *ProxyAttachmentReconciler) proxyLabelValue() string {
@@ -419,38 +440,44 @@ func vpcObjectName(vpc string) (string, error) {
 	return "vpc-" + value, nil
 }
 
+// SetupWithManager registers the controller on mgr's cluster. When the
+// reconciler is disabled it watches only its own attachments, so leftovers from
+// an earlier run are removed without watching pods or endpoint slices.
 func (r *ProxyAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Client == nil {
-		r.Client = r.DownstreamCluster.GetClient()
+		r.Client = mgr.GetClient()
 	}
 	enqueue := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: proxyAttachmentRequestName}}}
 	})
-	cache := r.DownstreamCluster.GetCache()
+	cache := mgr.GetCache()
 
-	podSelector := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		if obj.GetNamespace() != r.Namespace {
-			return false
-		}
-		for key, value := range r.PodSelector {
-			if obj.GetLabels()[key] != value {
-				return false
-			}
-		}
-		return true
-	})
-	sliceSelector := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		_, ok := obj.GetLabels()[nsocontroller.VPCPodTenantIDLabel]
-		return ok
-	})
 	attachmentSelector := predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetLabels()[LabelProxy] == r.proxyLabelValue()
 	})
-
-	return builder.ControllerManagedBy(mgr).
+	b := builder.ControllerManagedBy(mgr).
 		Named("galactic-proxyattachment").
-		WatchesRawSource(source.Kind(cache, client.Object(&corev1.Pod{}), enqueue, podSelector)).
-		WatchesRawSource(source.Kind(cache, client.Object(&discoveryv1.EndpointSlice{}), enqueue, sliceSelector)).
-		WatchesRawSource(source.Kind(cache, client.Object(&cloudv1alpha1.VPCAttachment{}), enqueue, attachmentSelector)).
-		Complete(r)
+		WatchesRawSource(source.Kind(cache, client.Object(&cloudv1alpha1.VPCAttachment{}), enqueue, attachmentSelector))
+
+	if r.Enabled {
+		podSelector := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			if obj.GetNamespace() != r.Namespace {
+				return false
+			}
+			for key, value := range r.PodSelector {
+				if obj.GetLabels()[key] != value {
+					return false
+				}
+			}
+			return true
+		})
+		sliceSelector := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			_, ok := obj.GetLabels()[nsocontroller.VPCPodTenantIDLabel]
+			return ok
+		})
+		b = b.
+			WatchesRawSource(source.Kind(cache, client.Object(&corev1.Pod{}), enqueue, podSelector)).
+			WatchesRawSource(source.Kind(cache, client.Object(&discoveryv1.EndpointSlice{}), enqueue, sliceSelector))
+	}
+	return b.Complete(r)
 }

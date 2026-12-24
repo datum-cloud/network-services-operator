@@ -47,7 +47,6 @@ import (
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
 
-	cloudv1alpha1 "go.datum.net/galactic/api/cloud/v1alpha1"
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	networkingv1alpha1 "go.datum.net/network-services-operator/api/v1alpha1"
 	certificatesv1alpha1 "go.datum.net/network-services-operator/internal/certificates/v1alpha1"
@@ -56,7 +55,6 @@ import (
 	"go.datum.net/network-services-operator/internal/config"
 	"go.datum.net/network-services-operator/internal/configwatch"
 	"go.datum.net/network-services-operator/internal/controller"
-	galacticcontroller "go.datum.net/network-services-operator/internal/galactic/controller"
 	networkingwebhook "go.datum.net/network-services-operator/internal/webhook"
 	networkinggatewayv1webhooks "go.datum.net/network-services-operator/internal/webhook/v1"
 	networkingv1alphawebhooks "go.datum.net/network-services-operator/internal/webhook/v1alpha"
@@ -76,7 +74,6 @@ func init() {
 	utilruntime.Must(config.AddToScheme(scheme))
 	utilruntime.Must(config.RegisterDefaults(scheme))
 	utilruntime.Must(networkingv1alpha.AddToScheme(scheme))
-	utilruntime.Must(cloudv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(locationsv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
 	utilruntime.Must(gatewayv1alpha2.Install(scheme))
@@ -768,7 +765,7 @@ func controllerRegistrations(
 	serverConfig config.NetworkServicesOperator,
 	deps controllerDeps,
 ) []namedSetup {
-	registrations := []namedSetup{
+	return []namedSetup{
 		{"network", true, func() error {
 			return (&controller.NetworkReconciler{
 				IPAM:                      deps.ipamClients,
@@ -956,16 +953,6 @@ func controllerRegistrations(
 			}).SetupWithManager(deps.singletonManager)
 		}},
 	}
-	if serverConfig.Gateway.ProxyAttachments.Enabled {
-		registrations = append(registrations, namedSetup{"galactic-proxyattachment", true, func() error {
-			reconciler, err := newProxyAttachmentReconciler(serverConfig.Gateway, deps.downstreamCluster)
-			if err != nil {
-				return err
-			}
-			return reconciler.SetupWithManager(deps.singletonManager)
-		}})
-	}
-	return registrations
 }
 
 // setupControllers registers every controller belonging to an enabled set and
@@ -1071,36 +1058,4 @@ func checkConfigFiles(serverConfig config.NetworkServicesOperator) error {
 		}
 	}
 	return nil
-}
-
-func newProxyAttachmentReconciler(
-	gateway config.GatewayConfig, downstream cluster.Cluster,
-) (*galacticcontroller.ProxyAttachmentReconciler, error) {
-	cfg := gateway.ProxyAttachments
-	prefix, err := cfg.Prefix()
-	if err != nil {
-		return nil, err
-	}
-	reconciler := &galacticcontroller.ProxyAttachmentReconciler{
-		DownstreamCluster:   downstream,
-		Enabled:             cfg.Enabled,
-		Namespace:           cfg.Namespace,
-		PodSelector:         cfg.PodSelector,
-		ProxyName:           cfg.ProxyName,
-		GatewayPrefix:       prefix,
-		DeletionGracePeriod: cfg.DeletionGracePeriod.Duration,
-	}
-	if reconciler.Namespace == "" {
-		reconciler.Namespace = gateway.DownstreamGatewayNamespace
-	}
-	if reconciler.ProxyName == "" {
-		reconciler.ProxyName = "envoy"
-	}
-	if len(reconciler.PodSelector) == 0 {
-		reconciler.PodSelector = map[string]string{
-			"app.kubernetes.io/name":       "envoy",
-			"app.kubernetes.io/managed-by": "envoy-gateway",
-		}
-	}
-	return reconciler, nil
 }

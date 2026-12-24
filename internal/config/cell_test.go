@@ -49,6 +49,29 @@ func TestCellControllerManager_Validate(t *testing.T) {
 			mutate: func(*CellControllerManager) {},
 		},
 		{
+			name: "proxy attachments need galactic",
+			mutate: func(c *CellControllerManager) {
+				c.Galactic.ProxyAttachments = ProxyAttachmentsConfig{Enabled: true, Namespace: "edge", GatewayAddressPrefix: "fd00::/64"}
+			},
+			wantSub: "galactic.proxyAttachments.enabled needs galactic.enabled",
+		},
+		{
+			name: "proxy attachments need a namespace",
+			mutate: func(c *CellControllerManager) {
+				c.Galactic.Enabled, c.Galactic.AttachmentMode = true, "Netns"
+				c.Galactic.ProxyAttachments = ProxyAttachmentsConfig{Enabled: true, GatewayAddressPrefix: "fd00::/64"}
+			},
+			wantSub: "namespace is required",
+		},
+		{
+			name: "proxy attachments need a prefix",
+			mutate: func(c *CellControllerManager) {
+				c.Galactic.Enabled, c.Galactic.AttachmentMode = true, "Netns"
+				c.Galactic.ProxyAttachments = ProxyAttachmentsConfig{Enabled: true, Namespace: "edge"}
+			},
+			wantSub: "gatewayAddressPrefix",
+		},
+		{
 			name:   "no configured location",
 			mutate: func(c *CellControllerManager) { c.Location = LocationConfig{} },
 		},

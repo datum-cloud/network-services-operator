@@ -43,7 +43,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	cloudv1alpha1 "go.datum.net/galactic/api/cloud/v1alpha1"
+	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	nsocontroller "go.datum.net/network-services-operator/internal/controller"
+	extcache "go.datum.net/network-services-operator/internal/extensionserver/cache"
 	"go.datum.net/network-services-operator/internal/galactic/identifier"
 )
 
@@ -81,6 +83,8 @@ type ProxyAttachmentReconciler struct {
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
+// +kubebuilder:rbac:groups=networking.datumapis.com,resources=httpproxies,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 //
 // VPCAttachment access is the grant the NetworkInterface reconciler already
 // declares for this role.
@@ -384,34 +388,34 @@ func podReady(pod *corev1.Pod) bool {
 	return false
 }
 
+// backendVPCs returns the VPCs the HTTPProxy routes on this cluster reach.
+// It resolves each VPC backend with the extension server's own resolver, so
+// an attachment exists exactly where the extension server will bind a route to
+// a VPC. That includes backends in other cells, whose slices reach this
+// cluster as copies the write-back published, and excludes VPCs no route here
+// uses.
 func (r *ProxyAttachmentReconciler) backendVPCs(ctx context.Context) (map[string]struct{}, error) {
-	var slices discoveryv1.EndpointSliceList
-	if err := r.Client.List(ctx, &slices, client.HasLabels{nsocontroller.VPCPodTenantIDLabel}); err != nil {
-		return nil, fmt.Errorf("list vpc endpointslices: %w", err)
+	var proxies networkingv1alpha.HTTPProxyList
+	if err := r.Client.List(ctx, &proxies); err != nil {
+		return nil, fmt.Errorf("list httpproxies: %w", err)
 	}
 	vpcs := map[string]struct{}{}
-	for i := range slices.Items {
-		slice := &slices.Items[i]
-		if !isBackend(slice) {
+	for i := range proxies.Items {
+		proxy := &proxies.Items[i]
+		if !proxy.DeletionTimestamp.IsZero() || !extcache.HasVPCBackend(proxy) {
 			continue
 		}
-		vpc, _, ok := identifier.ParseTenantIdentifier(slice.Labels[nsocontroller.VPCPodTenantIDLabel])
-		if !ok {
-			continue
+		tenants, err := extcache.VPCBackendTenants(ctx, r.Client, proxy)
+		if err != nil {
+			return nil, fmt.Errorf("resolve backends of httpproxy %s/%s: %w", proxy.Namespace, proxy.Name, err)
 		}
-		vpcs[vpc] = struct{}{}
+		for _, tenant := range tenants {
+			if vpc, ok := extcache.TenantVPC(tenant); ok {
+				vpcs[vpc] = struct{}{}
+			}
+		}
 	}
 	return vpcs, nil
-}
-
-// isBackend reports whether slice holds a workload backend of this cluster.
-// Copies the write-back published for the hub carry the projection label and
-// are not backends here.
-func isBackend(slice *discoveryv1.EndpointSlice) bool {
-	if !slice.DeletionTimestamp.IsZero() || len(slice.Endpoints) == 0 {
-		return false
-	}
-	return slice.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] != "true"
 }
 
 func (r *ProxyAttachmentReconciler) proxyLabelValue() string {
@@ -476,6 +480,7 @@ func (r *ProxyAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return ok
 		})
 		b = b.
+			WatchesRawSource(source.Kind(cache, client.Object(&networkingv1alpha.HTTPProxy{}), enqueue)).
 			WatchesRawSource(source.Kind(cache, client.Object(&corev1.Pod{}), enqueue, podSelector)).
 			WatchesRawSource(source.Kind(cache, client.Object(&discoveryv1.EndpointSlice{}), enqueue, sliceSelector))
 	}

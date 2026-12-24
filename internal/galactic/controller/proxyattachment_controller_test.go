@@ -27,12 +27,15 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	cloudv1alpha1 "go.datum.net/galactic/api/cloud/v1alpha1"
+	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	nsocontroller "go.datum.net/network-services-operator/internal/controller"
+	"go.datum.net/network-services-operator/internal/downstreamclient"
 	"go.datum.net/network-services-operator/internal/galactic/identifier"
 )
 
@@ -54,6 +57,7 @@ func proxyTestReconciler(t *testing.T, enabled bool, objects ...client.Object) (
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		cloudv1alpha1.AddToScheme, corev1.AddToScheme, discoveryv1.AddToScheme,
+		networkingv1alpha.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
@@ -61,7 +65,7 @@ func proxyTestReconciler(t *testing.T, enabled bool, objects ...client.Object) (
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&cloudv1alpha1.VPCAttachment{}).
-		WithObjects(objects...).Build()
+		WithObjects(proxyTestWithRoutes(objects)...).Build()
 	return &ProxyAttachmentReconciler{
 		Client:              cl,
 		Enabled:             enabled,
@@ -88,11 +92,37 @@ func proxyTestSlice(name, vpc string) *discoveryv1.EndpointSlice {
 	return &discoveryv1.EndpointSlice{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "tenant-ns",
-			Labels: map[string]string{nsocontroller.VPCPodTenantIDLabel: vpc + "-abc"},
+			Labels:          map[string]string{nsocontroller.VPCPodTenantIDLabel: vpc + "-abc"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: name, UID: "uid-" + types.UID(name)}},
 		},
 		AddressType: discoveryv1.AddressTypeIPv6,
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"fd00:db8:2::1"}}},
 	}
+}
+
+// proxyTestRoute is an HTTPProxy whose one backend is the named slice, the
+// route the extension server binds to that slice's VPC.
+func proxyTestRoute(slice *discoveryv1.EndpointSlice) *networkingv1alpha.HTTPProxy {
+	return &networkingv1alpha.HTTPProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "route-" + slice.Name, Namespace: slice.Namespace},
+		Spec: networkingv1alpha.HTTPProxySpec{Rules: []networkingv1alpha.HTTPProxyRule{{
+			Backends: []networkingv1alpha.HTTPProxyRuleBackend{{
+				Instance: &networkingv1alpha.InstanceBackendRef{Name: slice.Name},
+			}},
+		}}},
+	}
+}
+
+// proxyTestWithRoutes adds a route for every slice in objects, except those
+// named in proxyTestUnrouted.
+func proxyTestWithRoutes(objects []client.Object) []client.Object {
+	out := append([]client.Object{}, objects...)
+	for _, object := range objects {
+		if slice, ok := object.(*discoveryv1.EndpointSlice); ok && slice.Annotations["test/unrouted"] != "true" {
+			out = append(out, proxyTestRoute(slice))
+		}
+	}
+	return out
 }
 
 func reconcileProxy(t *testing.T, r *ProxyAttachmentReconciler) {
@@ -238,8 +268,9 @@ func TestProxyAttachmentIdentifierSkipsWorkloadHeldBandValue(t *testing.T) {
 	if err := cl.Status().Update(context.Background(), workload); err != nil {
 		t.Fatal(err)
 	}
+	slice := proxyTestSlice("s1", proxyTestVPCOne)
 	for _, obj := range []client.Object{
-		proxyTestPod("p1", "node-a", time.Now()), proxyTestSlice("s1", proxyTestVPCOne),
+		proxyTestPod("p1", "node-a", time.Now()), slice, proxyTestRoute(slice),
 	} {
 		if err := cl.Create(context.Background(), obj); err != nil {
 			t.Fatal(err)
@@ -345,13 +376,44 @@ func TestProxyAttachmentNeverWritesStatusNode(t *testing.T) {
 	}
 }
 
-func TestProxyAttachmentIgnoresProjectedCopies(t *testing.T) {
+func TestProxyAttachmentCountsCopiesFromOtherCells(t *testing.T) {
 	copied := proxyTestSlice("s1", proxyTestVPCOne)
+	copied.OwnerReferences = nil
 	copied.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] = "true"
-	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), copied)
+	copied.Labels[downstreamclient.UpstreamOwnerClusterNameLabel] = "cluster-a"
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: "tenant-ns", Labels: map[string]string{downstreamclient.UpstreamOwnerClusterNameLabel: "cluster-a"},
+	}}
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), copied, ns)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 {
+		t.Fatalf("a copy bringing a backend from another cell created %d attachments, want 1", len(got))
+	}
+}
+
+func TestProxyAttachmentIgnoresUntrustedCopies(t *testing.T) {
+	copied := proxyTestSlice("s1", proxyTestVPCOne)
+	copied.OwnerReferences = nil
+	copied.Labels[nsocontroller.VPCEndpointSliceProjectionLabel] = "true"
+	copied.Labels[downstreamclient.UpstreamOwnerClusterNameLabel] = "cluster-b"
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: "tenant-ns", Labels: map[string]string{downstreamclient.UpstreamOwnerClusterNameLabel: "cluster-a"},
+	}}
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), copied, ns)
 	reconcileProxy(t, r)
 	if got := listProxyAttachments(t, cl); len(got) != 0 {
-		t.Fatalf("a projected copy created %d attachments", len(got))
+		t.Fatalf("a copy from another tenant's cluster created %d attachments", len(got))
+	}
+}
+
+func TestProxyAttachmentOnlyForVPCsARouteUses(t *testing.T) {
+	routed, unrouted := proxyTestSlice("s1", proxyTestVPCOne), proxyTestSlice("s2", proxyTestVPCTwo)
+	unrouted.Annotations = map[string]string{"test/unrouted": "true"}
+	r, cl := proxyTestReconciler(t, true, proxyTestPod("p1", "node-a", time.Now()), routed, unrouted)
+	reconcileProxy(t, r)
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Labels[LabelVPC] != proxyTestVPCOne {
+		t.Fatalf("attachments = %v, want one for VPC %s only", got, proxyTestVPCOne)
 	}
 }
 
@@ -427,8 +489,11 @@ func TestProxyAttachmentAddressCollisionGetsDistinctAddress(t *testing.T) {
 	if err := cl.Create(context.Background(), proxyTestPod("p1", "node-a", time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.Create(context.Background(), proxyTestSlice("s1", proxyTestVPCOne)); err != nil {
-		t.Fatal(err)
+	slice := proxyTestSlice("s1", proxyTestVPCOne)
+	for _, object := range []client.Object{slice, proxyTestRoute(slice)} {
+		if err := cl.Create(context.Background(), object); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reconcileProxy(t, r)
 

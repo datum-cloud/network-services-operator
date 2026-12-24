@@ -13,9 +13,13 @@ them after the grace period. Leave `namespace` unset to run no controller.
 
 ## What it creates
 
-One attachment per proxy node and VPC, for every VPC that has at least one
-backend EndpointSlice on the cluster (a slice with the galactic tenant-id label and
-endpoints; the copies the write-back publishes to the hub are skipped). A replacement pod on the same
+One attachment per proxy node and VPC, for every VPC that an HTTPProxy route on
+this cluster reaches. The controller resolves each VPC backend of each HTTPProxy
+replica with the extension server's own resolver (`VPCBackendTenants`), so an
+attachment exists exactly where the extension server binds a route to a VPC.
+That includes a backend in another cell, whose slice reaches this edge as a copy
+the write-back published, as long as the resolver trusts the copy. A VPC with
+backends but no route here gets no attachment. A replacement pod on the same
 node updates `status.podName` on the existing attachment. When two pods share a
 node, the attachment goes to the one that is Ready and not terminating, then to
 the newest, so a surge rollout keeps VPC traffic on the serving pod until its
@@ -82,20 +86,27 @@ VPCs is allowed, because each VPC has its own VRF.
 
 The cell role already grants `vpcattachments` and `vpcattachments/status` to the
 NetworkInterface reconciler, and `endpointslices`. This change adds `pods` (get,
-list, watch) to that role. The controller adds no `VPCAttachment` grant of its
+list, watch) to that role; the role already reads `httpproxies` and
+`namespaces`, which the route resolution needs. The controller adds no `VPCAttachment` grant of its
 own. The role is cluster-wide, so the controller's writes are confined to the
 proxy namespace by its own filter, not by RBAC.
 
 The `VPCAttachment` CRD (`galactic.datumapis.com`) is not vendored here. The
 Galactic install on the edge cluster provides it.
 
-## Open decision: which VPCs a proxy is attached to
+## Scope: which VPCs a proxy is attached to
 
-Today a proxy node gets an attachment into every VPC that has a backend on its
-cluster. The shared Envoy fleet is therefore authorized into each of those
-tenants' networks, and any other Envoy fleet in the proxy namespace that matches
-the pod selector is treated the same way. The alternative is to attach only the
-VPCs that the node's gateways route to. That needs the gateway and route state
-from the hub, which the cell does not have today. This is not decided, and the
-setting stays off until it is: either scope the attachments, or record here that
-fleet-wide access is intended.
+Attachments follow the routes. A proxy node is attached only to VPCs that an
+HTTPProxy on its cluster routes to, so the shared Envoy fleet is not authorized
+into tenant networks that no route on that edge uses. The scope is per cluster,
+not per proxy node: every proxy node matching the namespace and pod selector
+gets the attachments for every routed VPC on its cluster. Another Envoy fleet in
+the proxy namespace that matches the pod selector is treated the same way, so
+keep the selector specific to the fleet.
+
+## Known gap: readiness window
+
+The attachment moves to a replacement pod once that pod is Ready, but that pod
+already receives traffic before its VPC interface exists. Closing the window
+needs a readiness gate on the proxy pod, or waiting until the data plane reports
+the interface. It is left as a follow-up.

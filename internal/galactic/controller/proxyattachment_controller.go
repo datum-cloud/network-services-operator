@@ -25,6 +25,8 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -47,13 +49,11 @@ import (
 )
 
 const (
-	// LabelProxy marks a VPCAttachment created for a proxy and carries the
-	// proxy fleet it belongs to.
 	LabelProxy = "galactic.datumapis.com/proxy"
 
-	// AnnotationProxyNode records the node a proxy attachment was created for.
-	// It is the controller's own record: status.node belongs to the data plane.
 	AnnotationProxyNode = "galactic.datumapis.com/proxy-node"
+
+	AnnotationPendingDeletion = "galactic.datumapis.com/proxy-pending-deletion"
 
 	proxyAttachmentRequestName = "proxy-attachments"
 	karmadaManagedLabel        = "karmada.io/managed"
@@ -61,21 +61,20 @@ const (
 )
 
 // ProxyAttachmentReconciler keeps one VPCAttachment per proxy node and VPC
-// that has a backend, in the namespace of the proxy pod on the cluster the
-// proxy runs on. Desired state is global to the fleet, so every event maps to
-// one request.
+// that has a backend. Desired state is global to the fleet, so every event maps
+// to one request.
 type ProxyAttachmentReconciler struct {
-	Client client.Client
-
-	// DownstreamCluster supplies the watches. Its client is used when Client
-	// is nil.
+	Client            client.Client
 	DownstreamCluster cluster.Cluster
 
-	Enabled       bool
-	Namespace     string
-	PodSelector   map[string]string
-	ProxyName     string
-	GatewayPrefix netip.Prefix
+	Enabled             bool
+	Namespace           string
+	PodSelector         map[string]string
+	ProxyName           string
+	GatewayPrefix       netip.Prefix
+	DeletionGracePeriod time.Duration
+
+	Now func() time.Time
 }
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
@@ -88,6 +87,7 @@ func (r *ProxyAttachmentReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 	logger := log.FromContext(ctx)
+	now := r.now()
 
 	nodes, err := r.proxyPods(ctx)
 	if err != nil {
@@ -99,20 +99,22 @@ func (r *ProxyAttachmentReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	}
 
 	var existing cloudv1alpha1.VPCAttachmentList
-	if err := r.Client.List(ctx, &existing, client.InNamespace(r.Namespace),
-		client.MatchingLabels{LabelProxy: r.proxyLabelValue()}); err != nil {
-		return ctrl.Result{}, fmt.Errorf("list proxy attachments: %w", err)
+	if err := r.Client.List(ctx, &existing); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list vpc attachments: %w", err)
 	}
-	byName := make(map[string]*cloudv1alpha1.VPCAttachment, len(existing.Items))
+	byName := map[string]*cloudv1alpha1.VPCAttachment{}
 	takenIdentifiers := map[string]map[string]struct{}{}
 	takenAddresses := map[string]map[netip.Addr]struct{}{}
 	for i := range existing.Items {
 		attachment := &existing.Items[i]
+		if id := attachment.Status.VPCAttachment; id != "" {
+			markTaken(takenIdentifiers, attachmentVPC(attachment), id)
+		}
+		if !r.owns(attachment) {
+			continue
+		}
 		byName[attachment.Name] = attachment
 		vpc := attachment.Labels[LabelVPC]
-		if id := attachment.Status.VPCAttachment; id != "" {
-			markTaken(takenIdentifiers, vpc, id)
-		}
 		for _, address := range attachment.Spec.Interface.Addresses {
 			if prefix, err := netip.ParsePrefix(string(address)); err == nil {
 				if takenAddresses[vpc] == nil {
@@ -137,22 +139,93 @@ func (r *ProxyAttachmentReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 				}
 				attachment = created
 			}
+			if err := r.clearPendingDeletion(ctx, attachment); err != nil {
+				return ctrl.Result{}, err
+			}
 			if err := r.publishStatus(ctx, attachment, vpc, nodes[node].Name, takenIdentifiers); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
 	}
 
-	for name, attachment := range byName {
+	var requeue time.Duration
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		if _, keep := desired[name]; keep {
 			continue
 		}
-		if err := r.Client.Delete(ctx, attachment); client.IgnoreNotFound(err) != nil {
-			return ctrl.Result{}, fmt.Errorf("delete proxy attachment %s: %w", name, err)
+		remaining, err := r.retire(ctx, byName[name], now)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-		logger.V(1).Info("deleted proxy attachment", "attachment", name)
+		if remaining > 0 && (requeue == 0 || remaining < requeue) {
+			requeue = remaining
+		}
+		if remaining == 0 {
+			logger.V(1).Info("deleted proxy attachment", "attachment", name)
+		}
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+func (r *ProxyAttachmentReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *ProxyAttachmentReconciler) owns(attachment *cloudv1alpha1.VPCAttachment) bool {
+	return attachment.Namespace == r.Namespace && attachment.Labels[LabelProxy] == r.proxyLabelValue()
+}
+
+func attachmentVPC(attachment *cloudv1alpha1.VPCAttachment) string {
+	if attachment.Status.VPC != "" {
+		return attachment.Status.VPC
+	}
+	return attachment.Labels[LabelVPC]
+}
+
+func (r *ProxyAttachmentReconciler) clearPendingDeletion(
+	ctx context.Context, attachment *cloudv1alpha1.VPCAttachment,
+) error {
+	if _, pending := attachment.Annotations[AnnotationPendingDeletion]; !pending {
+		return nil
+	}
+	base := attachment.DeepCopy()
+	delete(attachment.Annotations, AnnotationPendingDeletion)
+	if err := r.Client.Patch(ctx, attachment, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("clear pending deletion on %s: %w", attachment.Name, err)
+	}
+	return nil
+}
+
+func (r *ProxyAttachmentReconciler) retire(
+	ctx context.Context, attachment *cloudv1alpha1.VPCAttachment, now time.Time,
+) (time.Duration, error) {
+	if !attachment.DeletionTimestamp.IsZero() {
+		return 0, nil
+	}
+	if r.DeletionGracePeriod > 0 {
+		since, err := time.Parse(time.RFC3339, attachment.Annotations[AnnotationPendingDeletion])
+		if err != nil {
+			base := attachment.DeepCopy()
+			if attachment.Annotations == nil {
+				attachment.Annotations = map[string]string{}
+			}
+			attachment.Annotations[AnnotationPendingDeletion] = now.UTC().Format(time.RFC3339)
+			if err := r.Client.Patch(ctx, attachment, client.MergeFrom(base)); err != nil {
+				return 0, fmt.Errorf("mark %s for deletion: %w", attachment.Name, err)
+			}
+			return r.DeletionGracePeriod, nil
+		}
+		if remaining := since.Add(r.DeletionGracePeriod).Sub(now); remaining > 0 {
+			return remaining, nil
+		}
+	}
+	if err := r.Client.Delete(ctx, attachment); client.IgnoreNotFound(err) != nil {
+		return 0, fmt.Errorf("delete proxy attachment %s: %w", attachment.Name, err)
+	}
+	return 0, nil
 }
 
 func (r *ProxyAttachmentReconciler) create(
@@ -187,7 +260,12 @@ func (r *ProxyAttachmentReconciler) create(
 		},
 	}
 	if err := r.Client.Create(ctx, attachment); err != nil {
-		return nil, fmt.Errorf("create proxy attachment %s: %w", attachment.Name, err)
+		if !apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("create proxy attachment %s: %w", attachment.Name, err)
+		}
+		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(attachment), attachment); err != nil {
+			return nil, fmt.Errorf("get proxy attachment %s: %w", attachment.Name, err)
+		}
 	}
 	takenAddresses[vpc][address] = struct{}{}
 	return attachment, nil
@@ -245,9 +323,6 @@ func markTaken(taken map[string]map[string]struct{}, vpc, id string) {
 	taken[vpc][id] = struct{}{}
 }
 
-// proxyPods returns the pod to report for each node a proxy runs on. A pod
-// that is not terminating wins over one that is, and the newest wins among
-// equals, so a replacement takes over the attachment of the pod it replaces.
 func (r *ProxyAttachmentReconciler) proxyPods(ctx context.Context) (map[string]*corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods, client.InNamespace(r.Namespace),
@@ -280,8 +355,6 @@ func preferPod(candidate, current *corev1.Pod) bool {
 	return candidate.Name > current.Name
 }
 
-// backendVPCs returns the VPCs the relayed EndpointSlices put at least one
-// backend in.
 func (r *ProxyAttachmentReconciler) backendVPCs(ctx context.Context) (map[string]struct{}, error) {
 	var slices discoveryv1.EndpointSliceList
 	if err := r.Client.List(ctx, &slices, client.HasLabels{nsocontroller.VPCPodTenantIDLabel}); err != nil {
@@ -321,7 +394,15 @@ func (r *ProxyAttachmentReconciler) attachmentName(vpc, node string) string {
 }
 
 func vpcObjectName(vpc string) (string, error) {
-	value, err := identifier.Base62ToHex(vpc)
+	raw, err := identifier.Base62ToHex(vpc)
+	if err != nil {
+		return "", fmt.Errorf("convert VPC identifier %q: %w", vpc, err)
+	}
+	number, err := strconv.ParseUint(raw, 16, 64)
+	if err != nil {
+		return "", fmt.Errorf("convert VPC identifier %q: %w", vpc, err)
+	}
+	value, err := identifier.Hex(number, identifier.MaxVPC)
 	if err != nil {
 		return "", fmt.Errorf("convert VPC identifier %q: %w", vpc, err)
 	}

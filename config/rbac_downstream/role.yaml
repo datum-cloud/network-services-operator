@@ -191,3 +191,31 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - galactic.datumapis.com
+  resources:
+  - vpcattachments
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - galactic.datumapis.com
+  resources:
+  - vpcattachments/status
+  verbs:
+  - get
+  - patch
+  - update

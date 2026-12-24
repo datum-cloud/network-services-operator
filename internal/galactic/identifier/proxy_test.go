@@ -18,20 +18,44 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package identifier
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"testing"
 )
 
-func TestWorkloadIdentifiersNeverEnterTheProxyBand(t *testing.T) {
-	for seed := range 20000 {
-		id, err := VPCAttachmentBase62For(fmt.Sprintf("tenant/nic-%d", seed), seed%3)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if IsProxyAttachment(id) {
-			t.Fatalf("workload identifier %q for seed %d is in the proxy band", id, seed)
-		}
+func inProxyBand(t *testing.T, base62 string) bool {
+	t.Helper()
+	raw, err := Base62ToHex(base62)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := strconv.ParseUint(raw, 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value >= ProxyAttachmentBandStart && value < MaxVPCAttachment
+}
+
+func TestWorkloadDerivationIsUnchanged(t *testing.T) {
+	got, err := VPCAttachmentBase62For("tenant/nic-1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("tenant/nic-1\x000"))
+	value := binary.BigEndian.Uint64(sum[:8])%(MaxVPCAttachment-1) + 1
+	hex, err := Hex(value, MaxVPCAttachment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := HexToBase62(hex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("workload identifier = %q, want %q", got, want)
 	}
 }
 
@@ -42,7 +66,7 @@ func TestProxyIdentifiersStayInTheProxyBand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !IsProxyAttachment(id) {
+		if !inProxyBand(t, id) {
 			t.Fatalf("proxy identifier %q is outside the band", id)
 		}
 		seen[id] = struct{}{}

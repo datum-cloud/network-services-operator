@@ -38,9 +38,16 @@ import (
 
 const (
 	proxyTestNamespace = "edge-system"
-	proxyTestVPCOne    = "AAAAAAAA1"
-	proxyTestVPCTwo    = "BBBBBBBB2"
+	proxyTestVPCOne    = "100000001"
+	proxyTestVPCTwo    = "100000002"
 )
+
+const proxyTestGrace = 30 * time.Second
+
+var proxyTestClock = func() *time.Time {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return &now
+}()
 
 func proxyTestReconciler(t *testing.T, enabled bool, objects ...client.Object) (*ProxyAttachmentReconciler, client.Client) {
 	t.Helper()
@@ -56,12 +63,14 @@ func proxyTestReconciler(t *testing.T, enabled bool, objects ...client.Object) (
 		WithStatusSubresource(&cloudv1alpha1.VPCAttachment{}).
 		WithObjects(objects...).Build()
 	return &ProxyAttachmentReconciler{
-		Client:        cl,
-		Enabled:       enabled,
-		Namespace:     proxyTestNamespace,
-		PodSelector:   map[string]string{"app": "proxy"},
-		ProxyName:     "envoy",
-		GatewayPrefix: netip.MustParsePrefix("fd00:db8:1::/64"),
+		Client:              cl,
+		Enabled:             enabled,
+		Namespace:           proxyTestNamespace,
+		PodSelector:         map[string]string{"app": "proxy"},
+		ProxyName:           "envoy",
+		GatewayPrefix:       netip.MustParsePrefix("fd00:db8:1::/64"),
+		DeletionGracePeriod: proxyTestGrace,
+		Now:                 func() time.Time { return *proxyTestClock },
 	}, cl
 }
 
@@ -130,16 +139,125 @@ func TestProxyAttachmentCreatedForFirstBackendAndDeletedWithLast(t *testing.T) {
 	if attachment.Status.VPC != proxyTestVPCOne || attachment.Status.PodName != "p1" {
 		t.Errorf("status vpc/podName = %q/%q", attachment.Status.VPC, attachment.Status.PodName)
 	}
-	if !identifier.IsProxyAttachment(attachment.Status.VPCAttachment) {
-		t.Errorf("status.vpcAttachment %q is outside the proxy band", attachment.Status.VPCAttachment)
+	if len(attachment.Spec.VPC.Name) != len("vpc-")+12 {
+		t.Errorf("spec.vpc.name = %q", attachment.Spec.VPC.Name)
 	}
 
 	if err := cl.Delete(context.Background(), slice); err != nil {
 		t.Fatal(err)
 	}
+	start := *proxyTestClock
+	t.Cleanup(func() { *proxyTestClock = start })
+	result, err := r.Reconcile(context.Background(), ctrl.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listProxyAttachments(t, cl); len(got) != 1 || result.RequeueAfter != proxyTestGrace {
+		t.Fatalf("last backend removed: %d attachments, requeue %s; want 1 kept for the grace period", len(got), result.RequeueAfter)
+	}
+	*proxyTestClock = start.Add(proxyTestGrace + time.Second)
 	reconcileProxy(t, r)
 	if got := listProxyAttachments(t, cl); len(got) != 0 {
-		t.Fatalf("last backend removed but %d attachments remain", len(got))
+		t.Fatalf("grace period over but %d attachments remain", len(got))
+	}
+}
+
+func TestProxyAttachmentSurvivesPodReplacementWithinGracePeriod(t *testing.T) {
+	old := proxyTestPod("p-old", "node-a", time.Now().Add(-time.Hour))
+	r, cl := proxyTestReconciler(t, true, old, proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+	first := listProxyAttachments(t, cl)[0]
+	start := *proxyTestClock
+	t.Cleanup(func() { *proxyTestClock = start })
+
+	if err := cl.Delete(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 || got[0].Annotations[AnnotationPendingDeletion] == "" {
+		t.Fatalf("pod gone: want one attachment marked pending deletion, got %+v", got)
+	}
+
+	*proxyTestClock = start.Add(proxyTestGrace / 2)
+	if err := cl.Create(context.Background(), proxyTestPod("p-new", "node-a", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	got := listProxyAttachments(t, cl)
+	if len(got) != 1 || got[0].Name != first.Name {
+		t.Fatalf("replacement within grace lost the attachment: %d", len(got))
+	}
+	if got[0].Annotations[AnnotationPendingDeletion] != "" || got[0].Status.PodName != "p-new" {
+		t.Errorf("pending deletion not cleared or podName stale: %+v", got[0])
+	}
+	if got[0].Status.VPCAttachment != first.Status.VPCAttachment {
+		t.Errorf("identifier changed across replacement")
+	}
+}
+
+func TestProxyAttachmentDeletedAfterGracePeriodWithoutPod(t *testing.T) {
+	old := proxyTestPod("p-old", "node-a", time.Now().Add(-time.Hour))
+	r, cl := proxyTestReconciler(t, true, old, proxyTestSlice("s1", proxyTestVPCOne))
+	reconcileProxy(t, r)
+	start := *proxyTestClock
+	t.Cleanup(func() { *proxyTestClock = start })
+
+	if err := cl.Delete(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProxy(t, r)
+	*proxyTestClock = start.Add(proxyTestGrace / 2)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 1 {
+		t.Fatalf("deleted before the grace period: %d", len(got))
+	}
+	*proxyTestClock = start.Add(proxyTestGrace + time.Second)
+	reconcileProxy(t, r)
+	if got := listProxyAttachments(t, cl); len(got) != 0 {
+		t.Fatalf("grace period over but %d attachments remain", len(got))
+	}
+}
+
+func TestProxyAttachmentIdentifierSkipsWorkloadHeldBandValue(t *testing.T) {
+	r, cl := proxyTestReconciler(t, true)
+	name := r.attachmentName(proxyTestVPCOne, "node-a")
+	seed := client.ObjectKey{Namespace: proxyTestNamespace, Name: name}.String()
+	held, err := identifier.ProxyAttachmentBase62For(seed, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workload := &cloudv1alpha1.VPCAttachment{
+		ObjectMeta: metav1.ObjectMeta{Name: "workload", Namespace: "tenant-ns"},
+		Spec: cloudv1alpha1.VPCAttachmentSpec{
+			VPC:       cloudv1alpha1.VPCRef{Name: "vpc"},
+			Interface: cloudv1alpha1.VPCAttachmentInterface{Name: "eth0"},
+		},
+	}
+	if err := cl.Create(context.Background(), workload); err != nil {
+		t.Fatal(err)
+	}
+	workload.Status.VPC = proxyTestVPCOne
+	workload.Status.VPCAttachment = held
+	if err := cl.Status().Update(context.Background(), workload); err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []client.Object{
+		proxyTestPod("p1", "node-a", time.Now()), proxyTestSlice("s1", proxyTestVPCOne),
+	} {
+		if err := cl.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcileProxy(t, r)
+
+	var got *cloudv1alpha1.VPCAttachment
+	for _, attachment := range listProxyAttachments(t, cl) {
+		if attachment.Name == name {
+			got = &attachment
+		}
+	}
+	if got == nil || got.Status.VPCAttachment == "" || got.Status.VPCAttachment == held {
+		t.Fatalf("proxy identifier %v must differ from the workload-held %q", got, held)
 	}
 }
 

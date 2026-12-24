@@ -40,14 +40,10 @@ const (
 	// base62 characters.
 	MaxVPCAttachment uint64 = 0xFFFF
 
-	// ProxyAttachmentBandStart is the first attachment identifier reserved for
-	// proxies. Workload attachments never take a value from the band, so a
-	// proxy and a workload in one VPC cannot share an identifier no matter
-	// which cluster allocated which.
+	// ProxyAttachmentBandStart is the first attachment identifier proxies probe
+	// from. Workload derivation is unchanged and can land here too.
 	ProxyAttachmentBandStart uint64 = 0xFC00
 
-	// ProxyAttachmentBandSize is the number of identifiers in the proxy band,
-	// which ends just below the reserved maximum.
 	ProxyAttachmentBandSize = MaxVPCAttachment - ProxyAttachmentBandStart
 )
 
@@ -84,9 +80,6 @@ func VPCBase62(value uint64) (string, error) {
 func VPCAttachmentBase62For(seed string, attempt int) (string, error) {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d", seed, attempt))
 	value := binary.BigEndian.Uint64(sum[:8])%(MaxVPCAttachment-1) + 1
-	if value >= ProxyAttachmentBandStart {
-		value = value%(ProxyAttachmentBandStart-1) + 1
-	}
 	hex, err := Hex(value, MaxVPCAttachment)
 	if err != nil {
 		return "", err
@@ -95,9 +88,8 @@ func VPCAttachmentBase62For(seed string, attempt int) (string, error) {
 }
 
 // ProxyAttachmentBase62For derives a proxy attachment identifier in base62 from
-// seed, always inside the proxy band. Each attempt yields the next candidate in
-// the band, wrapping at its end, so a caller probing past taken identifiers
-// visits every value in the band before giving up.
+// seed, inside the proxy band. Each attempt yields the next band value,
+// wrapping, so probing visits the whole band.
 func ProxyAttachmentBase62For(seed string, attempt int) (string, error) {
 	sum := sha256.Sum256([]byte(seed))
 	offset := (binary.BigEndian.Uint64(sum[:8]) + uint64(attempt)) % ProxyAttachmentBandSize
@@ -108,20 +100,6 @@ func ProxyAttachmentBase62For(seed string, attempt int) (string, error) {
 	return HexToBase62(hex)
 }
 
-// IsProxyAttachment reports whether a base62 attachment identifier lies in the
-// proxy band.
-func IsProxyAttachment(base62 string) bool {
-	hex, err := baseconv.Convert(base62, baseconv.Digits62, baseconv.DigitsHex)
-	if err != nil {
-		return false
-	}
-	value, err := strconv.ParseUint(hex, 16, 64)
-	if err != nil {
-		return false
-	}
-	return value >= ProxyAttachmentBandStart && value < MaxVPCAttachment
-}
-
 // Base62ToHex converts a base62 identifier to lower-case hex.
 func Base62ToHex(value string) (string, error) {
 	return baseconv.Convert(value, baseconv.Digits62, baseconv.DigitsHex)
@@ -129,9 +107,7 @@ func Base62ToHex(value string) (string, error) {
 
 // ProxyGatewayAddress derives the candidate gateway address of the proxy on
 // node in the VPC from prefix. The same inputs always yield the same address,
-// and each attempt yields an independent candidate for probing past a
-// collision. The address is the prefix with its host bits filled from a hash,
-// never the all-zero host.
+// and each attempt yields an independent candidate.
 func ProxyGatewayAddress(prefix netip.Prefix, vpc, node string, attempt int) (netip.Addr, error) {
 	if !prefix.IsValid() || !prefix.Addr().Is6() {
 		return netip.Addr{}, fmt.Errorf("gateway prefix %q is not an IPv6 prefix", prefix)
@@ -157,9 +133,7 @@ func ProxyGatewayAddress(prefix netip.Prefix, vpc, node string, attempt int) (ne
 }
 
 // AllocateProxyGatewayAddress returns the first candidate for the proxy on node
-// in the VPC that is not in taken, or an error when maxAttempts candidates are
-// all taken. Two proxies in one VPC never receive the same address as long as
-// each records its address in taken for the other.
+// in the VPC that is not in taken.
 func AllocateProxyGatewayAddress(
 	prefix netip.Prefix, vpc, node string, taken map[netip.Addr]struct{}, maxAttempts int,
 ) (netip.Addr, error) {

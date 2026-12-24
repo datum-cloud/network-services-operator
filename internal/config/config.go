@@ -1445,6 +1445,53 @@ type GatewayConfig struct {
 
 // +k8s:deepcopy-gen=true
 
+// ProxyAttachmentsConfig configures the VPCAttachments created for Envoy
+// proxies that reach backends through Galactic.
+type ProxyAttachmentsConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Namespace holds the proxy pods and the attachments created for them.
+	// Defaults to the downstream gateway namespace.
+	Namespace string `json:"namespace,omitempty"`
+
+	// PodSelector selects the proxy pods. Defaults to the labels Envoy Gateway
+	// puts on the proxies it manages.
+	PodSelector map[string]string `json:"podSelector,omitempty"`
+
+	// ProxyName identifies the proxy fleet on its attachments. Defaults to
+	// "envoy".
+	ProxyName string `json:"proxyName,omitempty"`
+
+	// GatewayAddressPrefix is the IPv6 prefix proxy gateway addresses are
+	// drawn from. Required when enabled.
+	GatewayAddressPrefix string `json:"gatewayAddressPrefix,omitempty"`
+
+	// DeletionGracePeriod is how long an attachment stays after its proxy pod
+	// or last backend disappears before it is deleted.
+	//
+	// Defaults to 30 seconds. Zero means the default.
+	DeletionGracePeriod metav1.Duration `json:"deletionGracePeriod,omitempty"`
+}
+
+// Prefix returns the validated gateway address prefix.
+func (c ProxyAttachmentsConfig) Prefix() (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(c.GatewayAddressPrefix)
+	if err != nil || !prefix.Addr().Is6() || prefix.Bits() > 126 {
+		return netip.Prefix{}, fmt.Errorf("proxyAttachments.gatewayAddressPrefix must be an IPv6 prefix of at most /126, got %q", c.GatewayAddressPrefix)
+	}
+	return prefix, nil
+}
+
+func (c ProxyAttachmentsConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	_, err := c.Prefix()
+	return err
+}
+
+// +k8s:deepcopy-gen=true
+
 // CertificateServiceConfig controls consumption of the Milo certificate
 // service (certificates.miloapis.com).
 type CertificateServiceConfig struct {
@@ -2073,6 +2120,10 @@ func SetDefaults_GatewayConfig(obj *GatewayConfig) {
 			networkingv1alpha.IPv6Protocol,
 		}
 	}
+
+	if obj.ProxyAttachments.DeletionGracePeriod.Duration == 0 {
+		obj.ProxyAttachments.DeletionGracePeriod = metav1.Duration{Duration: 30 * time.Second}
+	}
 }
 
 func SetDefaults_GatewayResourceReplicatorConfig(obj *GatewayResourceReplicatorConfig) {
@@ -2289,39 +2340,4 @@ func (c *IrohConnectorConfig) validate() error {
 		errs = append(errs, errors.New("dnsZoneRef.namespace is required when dnsEnabled is true"))
 	}
 	return errors.Join(errs...)
-}
-
-// +k8s:deepcopy-gen=true
-
-// ProxyAttachmentsConfig configures the VPCAttachments created for Envoy
-// proxies that reach backends through Galactic.
-type ProxyAttachmentsConfig struct {
-	Enabled bool `json:"enabled,omitempty"`
-
-	// Namespace holds the proxy pods and the attachments created for them.
-	// Defaults to the downstream gateway namespace.
-	Namespace string `json:"namespace,omitempty"`
-
-	// PodSelector selects the proxy pods. Defaults to the labels Envoy Gateway
-	// puts on the proxies it manages.
-	PodSelector map[string]string `json:"podSelector,omitempty"`
-
-	// ProxyName identifies the proxy fleet on its attachments. Defaults to
-	// "envoy".
-	ProxyName string `json:"proxyName,omitempty"`
-
-	// GatewayAddressPrefix is the IPv6 prefix proxy gateway addresses are
-	// drawn from. Required when enabled.
-	GatewayAddressPrefix string `json:"gatewayAddressPrefix,omitempty"`
-}
-
-func (c ProxyAttachmentsConfig) validate() error {
-	if !c.Enabled {
-		return nil
-	}
-	prefix, err := netip.ParsePrefix(c.GatewayAddressPrefix)
-	if err != nil || !prefix.Addr().Is6() || prefix.Bits() > 126 {
-		return fmt.Errorf("proxyAttachments.gatewayAddressPrefix must be an IPv6 prefix of at most /126 when proxyAttachments.enabled, got %q", c.GatewayAddressPrefix)
-	}
-	return nil
 }

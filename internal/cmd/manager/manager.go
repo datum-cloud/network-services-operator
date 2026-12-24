@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -1078,17 +1077,18 @@ func newProxyAttachmentReconciler(
 	gateway config.GatewayConfig, downstream cluster.Cluster,
 ) (*galacticcontroller.ProxyAttachmentReconciler, error) {
 	cfg := gateway.ProxyAttachments
-	prefix, err := netip.ParsePrefix(cfg.GatewayAddressPrefix)
+	prefix, err := cfg.Prefix()
 	if err != nil {
-		return nil, fmt.Errorf("proxyAttachments.gatewayAddressPrefix: %w", err)
+		return nil, err
 	}
 	reconciler := &galacticcontroller.ProxyAttachmentReconciler{
-		DownstreamCluster: downstream,
-		Enabled:           cfg.Enabled,
-		Namespace:         cfg.Namespace,
-		PodSelector:       cfg.PodSelector,
-		ProxyName:         cfg.ProxyName,
-		GatewayPrefix:     prefix,
+		DownstreamCluster:   downstream,
+		Enabled:             cfg.Enabled,
+		Namespace:           cfg.Namespace,
+		PodSelector:         cfg.PodSelector,
+		ProxyName:           cfg.ProxyName,
+		GatewayPrefix:       prefix,
+		DeletionGracePeriod: cfg.DeletionGracePeriod.Duration,
 	}
 	if reconciler.Namespace == "" {
 		reconciler.Namespace = gateway.DownstreamGatewayNamespace

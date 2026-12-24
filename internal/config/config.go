@@ -1737,38 +1737,29 @@ func validateHTTP2Window(field string, size *resource.Quantity) error {
 	return nil
 }
 
-// BackendConnectionDefaultsConfig configures connection lifetime and retry
-// defaults for VPC backends. After an instance restarts it keeps its address,
-// but the edge Envoy still holds pooled HTTP/1.1 connections to the old copy.
-// Each stale connection fails one request with a reset. Keepalive closes idle
-// stale connections within seconds, a short idle timeout bounds the rest, and
-// a retry replays an idempotent request on a fresh connection.
-//
-// The extension server only fills fields that nothing else set, so a customer's
-// own keepalive, idle timeout or retry policy always wins. A zero value in any
-// field below uses the default named on it.
+// BackendConnectionDefaultsConfig sets keepalive, idle timeout and retry
+// defaults on VPC backends so an instance restart does not leave stale pooled
+// connections returning 503s. Only fields nothing else set are filled in, and a
+// zero value uses the default named on the field.
 type BackendConnectionDefaultsConfig struct {
-	// Enabled toggles the defaults. Defaults to false so each environment can
-	// roll them out separately.
+	// Enabled toggles the defaults. Off by default.
 	Enabled bool `json:"enabled,omitempty"`
 
-	// KeepaliveIdleTime is how long a connection sits idle before the first
-	// keepalive probe. Defaults to 10s.
+	// KeepaliveIdleTime is the idle time before the first probe. Defaults to 10s.
 	KeepaliveIdleTime metav1.Duration `json:"keepaliveIdleTime,omitempty"`
 
-	// KeepaliveInterval is the time between keepalive probes. Defaults to 5s.
+	// KeepaliveInterval is the time between probes. Defaults to 5s.
 	KeepaliveInterval metav1.Duration `json:"keepaliveInterval,omitempty"`
 
-	// KeepaliveProbes is how many unanswered probes close a connection.
-	// Defaults to 3.
+	// KeepaliveProbes is how many unanswered probes close a connection. Defaults to 3.
 	KeepaliveProbes uint32 `json:"keepaliveProbes,omitempty"`
 
-	// UpstreamIdleTimeout closes a pooled upstream connection that carried no
-	// request for this long. Defaults to 60s; Envoy's own default is 1h.
+	// UpstreamIdleTimeout closes a pooled upstream connection idle this long.
+	// Defaults to 60s.
 	UpstreamIdleTimeout metav1.Duration `json:"upstreamIdleTimeout,omitempty"`
 
 	// RetryCount is how many times a GET, HEAD or OPTIONS request is retried
-	// after a connection reset, a connect failure or a 408. Defaults to 1.
+	// after a reset, a connect failure or a 408. Defaults to 1.
 	RetryCount uint32 `json:"retryCount,omitempty"`
 }
 

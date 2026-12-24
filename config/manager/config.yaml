@@ -77,13 +77,6 @@ gateway:
   # send the request to, which is what a NetworkService with no serving members
   # looks like. Same fallback rules; when neither the file nor the embedded page
   # is usable, those responses get the generic page above.
-  # backendConnectionDefaults makes the extension server fill in TCP keepalive,
-  # an upstream idle timeout and a retry on idempotent requests for instance
-  # and NetworkService backends, so an instance restart does not leave stale
-  # pooled connections returning 503s. Values a customer already set are kept.
-  # Off by default; zero values use the built-in defaults.
-  backendConnectionDefaults:
-    enabled: false
   errorPage:
     enabled: true
     bodyPath: /etc/datum/error-pages/error-5xx.html

@@ -127,17 +127,6 @@ func NewCommand() *cobra.Command {
 	return cmd
 }
 
-// buildLocalReplyConfig assembles the branded error-page configuration for the
-// extension server from the operator's ErrorPageConfig.
-//
-// Content sourcing is fail-safe by design: it starts from the page compiled
-// into the operator image and, only if ErrorPage.BodyPath points at a readable
-// non-empty file, swaps in that override. A missing, unreadable, or empty
-// override logs a warning and keeps the embedded default — it NEVER fails
-// startup. This guarantees the downstream EG extension hook (failOpen:false)
-// always has a valid body to inject and is never stalled by a content problem.
-//
-// Injection itself is gated on ErrorPage.Enabled via the Disabled flag.
 func buildBackendConnectionDefaults(cfg config.BackendConnectionDefaultsConfig) mutate.BackendConnectionDefaultsConfig {
 	return mutate.BackendConnectionDefaultsConfig{
 		Enabled:             cfg.Enabled,
@@ -149,6 +138,17 @@ func buildBackendConnectionDefaults(cfg config.BackendConnectionDefaultsConfig) 
 	}
 }
 
+// buildLocalReplyConfig assembles the branded error-page configuration for the
+// extension server from the operator's ErrorPageConfig.
+//
+// Content sourcing is fail-safe by design: it starts from the page compiled
+// into the operator image and, only if ErrorPage.BodyPath points at a readable
+// non-empty file, swaps in that override. A missing, unreadable, or empty
+// override logs a warning and keeps the embedded default — it NEVER fails
+// startup. This guarantees the downstream EG extension hook (failOpen:false)
+// always has a valid body to inject and is never stalled by a content problem.
+//
+// Injection itself is gated on ErrorPage.Enabled via the Disabled flag.
 func buildLocalReplyConfig(cfg config.ErrorPageConfig, log *slog.Logger) mutate.LocalReplyConfig {
 	body := errorPageBody(cfg.BodyPath, extassets.DefaultError5xxHTML, log)
 	offlineBody := errorPageBody(cfg.OfflineBodyPath, extassets.DefaultErrorOfflineHTML, log)

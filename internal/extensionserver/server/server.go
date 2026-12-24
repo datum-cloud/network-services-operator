@@ -48,6 +48,8 @@ type ServerConfig struct {
 	UpstreamAddressGuard bool
 
 	ConnectorKeyBinding connectorbinding.Mode
+
+	BackendConnectionDefaults mutate.BackendConnectionDefaultsConfig
 }
 
 // Server implements pb.EnvoyGatewayExtensionServer for the NSO production
@@ -333,6 +335,23 @@ func (s *Server) PostTranslateModify(
 			continue
 		}
 		s.log.Warn("left VPC backend cluster unbound", "cluster", refusal.Cluster, "reason", refusal.Reason)
+	}
+
+	_, connDefaultsSpan := tr.Start(mctx, "vpcpod.connection_defaults")
+	connClusters, connRoutes, err := mutate.ApplyBackendConnectionDefaults(clusters, routes, idx, s.cfg.BackendConnectionDefaults)
+	connDefaultsSpan.SetAttributes(
+		attribute.Int("clusters.connection_defaults", connClusters),
+		attribute.Int("routes.retry_defaults", connRoutes),
+	)
+	connDefaultsSpan.End()
+	if err != nil {
+		s.log.Error("apply backend connection defaults", "err", err)
+		mspan.RecordError(err)
+		mspan.End()
+		extmetrics.PhaseDuration.WithLabelValues("mutate").Observe(time.Since(mutStart).Seconds())
+		hspan.RecordError(err)
+		outcome = outcomeError
+		return nil, err
 	}
 
 	var guardedCount, signInGuardedCount int

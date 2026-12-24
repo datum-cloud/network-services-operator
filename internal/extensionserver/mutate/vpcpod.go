@@ -46,21 +46,7 @@ func ApplyVPCPodSocketBind(clusters []*clusterv3.Cluster, idx *extcache.PolicyIn
 			continue
 		}
 
-		var info extcache.VPCPodInfo
-		if backendIndex == ruleCluster {
-			info, ok = idx.VPCPods[extcache.VPCPodKey{
-				Namespace:     dsNS,
-				HTTPProxyName: proxyName,
-				RuleIndex:     ruleIndex,
-			}]
-		} else {
-			info, ok = idx.VPCPodBackends[extcache.VPCPodBackendKey{
-				Namespace:     dsNS,
-				HTTPProxyName: proxyName,
-				RuleIndex:     ruleIndex,
-				BackendIndex:  backendIndex,
-			}]
-		}
+		info, ok := vpcPodInfoFor(dsNS, proxyName, ruleIndex, backendIndex, idx)
 		if !ok {
 			continue
 		}
@@ -89,6 +75,24 @@ func ApplyVPCPodSocketBind(clusters []*clusterv3.Cluster, idx *extcache.PolicyIn
 		mutated++
 	}
 	return mutated, refused, nil
+}
+
+func vpcPodInfoFor(dsNS, proxyName string, ruleIndex, backendIndex int, idx *extcache.PolicyIndex) (extcache.VPCPodInfo, bool) {
+	if backendIndex == ruleCluster {
+		info, ok := idx.VPCPods[extcache.VPCPodKey{
+			Namespace:     dsNS,
+			HTTPProxyName: proxyName,
+			RuleIndex:     ruleIndex,
+		}]
+		return info, ok
+	}
+	info, ok := idx.VPCPodBackends[extcache.VPCPodBackendKey{
+		Namespace:     dsNS,
+		HTTPProxyName: proxyName,
+		RuleIndex:     ruleIndex,
+		BackendIndex:  backendIndex,
+	}]
+	return info, ok
 }
 
 type VPCBindingRefusal struct {

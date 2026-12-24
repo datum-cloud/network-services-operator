@@ -138,6 +138,17 @@ func NewCommand() *cobra.Command {
 // always has a valid body to inject and is never stalled by a content problem.
 //
 // Injection itself is gated on ErrorPage.Enabled via the Disabled flag.
+func buildBackendConnectionDefaults(cfg config.BackendConnectionDefaultsConfig) mutate.BackendConnectionDefaultsConfig {
+	return mutate.BackendConnectionDefaultsConfig{
+		Enabled:             cfg.Enabled,
+		KeepaliveIdleTime:   cfg.KeepaliveIdleTime.Duration,
+		KeepaliveInterval:   cfg.KeepaliveInterval.Duration,
+		KeepaliveProbes:     cfg.KeepaliveProbes,
+		UpstreamIdleTimeout: cfg.UpstreamIdleTimeout.Duration,
+		RetryCount:          cfg.RetryCount,
+	}
+}
+
 func buildLocalReplyConfig(cfg config.ErrorPageConfig, log *slog.Logger) mutate.LocalReplyConfig {
 	body := errorPageBody(cfg.BodyPath, extassets.DefaultError5xxHTML, log)
 	offlineBody := errorPageBody(cfg.OfflineBodyPath, extassets.DefaultErrorOfflineHTML, log)
@@ -327,9 +338,10 @@ func run(o options) {
 		LocalReply:                buildLocalReplyConfig(serverConfig.Gateway.ErrorPage, log),
 		// The programmed-set debug endpoint is for the test environment only; it
 		// stays off in production unless --enable-programmed-set is passed.
-		EnableProgrammedSet:  o.enableProgrammedSet,
-		UpstreamAddressGuard: o.upstreamAddressGuard,
-		ConnectorKeyBinding:  keyBinding,
+		EnableProgrammedSet:       o.enableProgrammedSet,
+		UpstreamAddressGuard:      o.upstreamAddressGuard,
+		ConnectorKeyBinding:       keyBinding,
+		BackendConnectionDefaults: buildBackendConnectionDefaults(serverConfig.Gateway.BackendConnectionDefaults),
 	}
 
 	// --- gRPC panic recovery interceptor ---

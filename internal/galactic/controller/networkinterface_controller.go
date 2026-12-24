@@ -428,6 +428,19 @@ func (r *NetworkInterfaceReconciler) allocateAttachmentIdentifier(
 		}
 	}
 
+	var attachments cloudv1alpha1.VPCAttachmentList
+	if err := r.Client.List(ctx, &attachments); err != nil {
+		return "", fmt.Errorf("list VPCAttachments for VPC %s: %w", vpc, err)
+	}
+	for _, attachment := range attachments.Items {
+		if attachmentVPC(&attachment) != vpc {
+			continue
+		}
+		if id := attachment.Status.VPCAttachment; id != "" {
+			used[id] = struct{}{}
+		}
+	}
+
 	for attempt := range maxIdentifierAttempts {
 		candidate, err := identifier.VPCAttachmentBase62For(key.String(), attempt)
 		if err != nil {

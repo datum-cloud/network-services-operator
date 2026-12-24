@@ -592,3 +592,40 @@ func TestReconcileAttachmentLeavesDNSLabelForTheDNSControllerWhenOff(t *testing.
 		t.Fatalf("labels = %v, want the consumer label left in place", got.Labels)
 	}
 }
+
+func TestAllocateAttachmentIdentifierSkipsIdentifiersHeldByVPCAttachments(t *testing.T) {
+	key := types.NamespacedName{Namespace: "tenant", Name: "nic"}
+	preferred, err := identifier.VPCAttachmentBase62For(key.String(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &cloudv1alpha1.VPCAttachment{ObjectMeta: metav1.ObjectMeta{Name: "proxy", Namespace: "edge"}}
+	held.Status.VPC = "1"
+	held.Status.VPCAttachment = preferred
+	otherVPC := &cloudv1alpha1.VPCAttachment{ObjectMeta: metav1.ObjectMeta{
+		Name: "elsewhere", Namespace: "edge", Labels: map[string]string{LabelVPC: "2"},
+	}}
+	otherVPC.Status.VPCAttachment = preferred
+
+	r, _ := nadTestReconciler(t, held, otherVPC)
+	got, err := r.allocateAttachmentIdentifier(context.Background(), "1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := identifier.VPCAttachmentBase62For(key.String(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != next {
+		t.Fatalf("identifier held by a VPCAttachment: got %q, want the next candidate %q", got, next)
+	}
+
+	r, _ = nadTestReconciler(t, otherVPC)
+	got, err = r.allocateAttachmentIdentifier(context.Background(), "1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != preferred {
+		t.Fatalf("attachment in another VPC blocked the identifier: got %q, want %q", got, preferred)
+	}
+}

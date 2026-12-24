@@ -399,3 +399,31 @@ func TestProxyAttachmentAddressCollisionGetsDistinctAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyAttachmentGraceDeleteConflictRetriesWithoutDeleting(t *testing.T) {
+	r, cl := proxyTestReconciler(t, true)
+	attachment := &cloudv1alpha1.VPCAttachment{ObjectMeta: metav1.ObjectMeta{
+		Name: "stale", Namespace: proxyTestNamespace,
+		Annotations: map[string]string{AnnotationPendingDeletion: proxyTestClock.Add(-time.Hour).UTC().Format(time.RFC3339)},
+	}}
+	if err := cl.Create(context.Background(), attachment); err != nil {
+		t.Fatal(err)
+	}
+	stale := attachment.DeepCopy()
+	live := attachment.DeepCopy()
+	delete(live.Annotations, AnnotationPendingDeletion)
+	if err := cl.Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+
+	remaining, err := r.retire(context.Background(), stale, *proxyTestClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remaining <= 0 {
+		t.Fatalf("conflict not treated as retry: remaining %v", remaining)
+	}
+	if got := listProxyAttachments(t, cl); len(got) != 1 {
+		t.Fatalf("attachment deleted despite a changed resourceVersion: %d remain", len(got))
+	}
+}

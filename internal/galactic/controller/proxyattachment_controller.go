@@ -222,7 +222,12 @@ func (r *ProxyAttachmentReconciler) retire(
 			return remaining, nil
 		}
 	}
-	if err := r.Client.Delete(ctx, attachment); client.IgnoreNotFound(err) != nil {
+	uid, resourceVersion := attachment.UID, attachment.ResourceVersion
+	err := r.Client.Delete(ctx, attachment, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
+	if apierrors.IsConflict(err) {
+		return time.Second, nil
+	}
+	if client.IgnoreNotFound(err) != nil {
 		return 0, fmt.Errorf("delete proxy attachment %s: %w", attachment.Name, err)
 	}
 	return 0, nil
@@ -268,6 +273,11 @@ func (r *ProxyAttachmentReconciler) create(
 		}
 	}
 	takenAddresses[vpc][address] = struct{}{}
+	for _, held := range attachment.Spec.Interface.Addresses {
+		if prefix, err := netip.ParsePrefix(string(held)); err == nil {
+			takenAddresses[vpc][prefix.Addr()] = struct{}{}
+		}
+	}
 	return attachment, nil
 }
 

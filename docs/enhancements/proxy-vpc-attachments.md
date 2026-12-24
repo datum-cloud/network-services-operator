@@ -46,12 +46,15 @@ can also land in the band.
 
 To avoid a clash the controller seeds the taken set from every `VPCAttachment`
 visible on the gateway cluster for the VPC, proxy-labelled or not, and probes
-the band around it.
+the band around it. The workload allocator does the same in the other
+direction: it skips identifiers held by NetworkAttachmentDefinitions and by
+`VPCAttachment`s visible to its own cluster in the same VPC (`status.vpc`, or
+the VPC label).
 
-Residual risk: a workload attachment on another cluster that already holds a
-band identifier is not visible to the gateway cluster, so a proxy can still
-pick the same value in that VPC. Closing this needs either a shared allocator or
-a derivation change for workloads, which is out of scope here.
+Residual risk: proxies and workloads run on different clusters, so each side
+sees only its own cluster's attachments, and a proxy and a workload can still
+pick the same value in one VPC. Closing this takes a shared allocator or a
+reserved band that the workload allocator skips.
 
 ### Gateway address
 
@@ -65,7 +68,8 @@ VPCs is allowed, because each VPC has its own VRF.
 ### Downstream cluster access
 
 The controller uses the downstream cluster client. The downstream role in
-`config/rbac_downstream/role.yaml` grants pods (get, list, watch), endpointslices,
+`config/rbac_downstream/role.yaml` grants pods (get, list, watch), endpointslices (get, list, watch among its
+full verbs),
 `vpcattachments` (full verbs) and `vpcattachments/status` (get, update, patch).
 
 The `VPCAttachment` CRD (`galactic.datumapis.com`) is not vendored here. Galactic

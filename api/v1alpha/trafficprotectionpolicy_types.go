@@ -31,8 +31,13 @@ const (
 // +kubebuilder:validation:XValidation:rule="has(self.targetRefs) ? self.targetRefs.all(ref, ref.kind in ['Gateway', 'HTTPRoute']) : true ", message="this policy can only have a targetRefs[*].kind of Gateway/HTTPRoute"
 type TrafficProtectionPolicySpec struct {
 
-	// TargetRefs are the names of the Gateway resources this policy
-	// is being attached to.
+	// TargetRefs are the Gateway or HTTPRoute resources this policy is
+	// attached to. A Gateway target covers every route on it. An HTTPRoute
+	// target covers that route, or only the named rule when SectionName is
+	// set. An HTTPProxy's Gateway and HTTPRoute share the HTTPProxy's name.
+	// Each rule is governed by one policy: a rule target, else a route
+	// target, else a Gateway target, with the oldest policy winning a tie.
+	// A Gateway target's SectionName is not honored.
 	//
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinItems=1

@@ -4,6 +4,7 @@ import (
 	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	extcache "go.datum.net/network-services-operator/internal/extensionserver/cache"
+	"go.datum.net/network-services-operator/internal/tppresolve"
 )
 
 // BuiltTPP is one TrafficProtectionPolicy as a build contains it: the
@@ -32,7 +33,7 @@ type BuiltTPPs map[string]*BuiltTPP
 // not resolve it either (see findGatewayTPP).
 func (b BuiltTPPs) recordGateway(tpps []extcache.TPPInfo, gatewayName string) {
 	b.record(tpps, func(ref v1alpha2.LocalPolicyTargetReferenceWithSectionName) bool {
-		return string(ref.Kind) == kindGateway && string(ref.Name) == gatewayName
+		return tppresolve.TargetsGateway(ref, gatewayName)
 	})
 }
 
@@ -43,13 +44,7 @@ func (b BuiltTPPs) recordRoute(tpps []extcache.TPPInfo, routeName, ruleName stri
 		return
 	}
 	b.record(tpps, func(ref v1alpha2.LocalPolicyTargetReferenceWithSectionName) bool {
-		if string(ref.Kind) != kindHTTPRoute || string(ref.Name) != routeName {
-			return false
-		}
-		if ref.SectionName == nil || *ref.SectionName == "" {
-			return true
-		}
-		return ruleName != "" && string(*ref.SectionName) == ruleName
+		return tppresolve.TargetsRoute(ref, routeName, ruleName)
 	})
 }
 

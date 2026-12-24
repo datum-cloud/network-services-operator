@@ -5,11 +5,14 @@ package spec
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 	"go.datum.net/network-services-operator/internal/cmd/alb/util"
@@ -500,6 +503,198 @@ func TestBuildTPP(t *testing.T) {
 	assert.Equal(t, gatewayv1.ObjectName("my-app"), policy.Spec.TargetRefs[0].Name)
 	assert.True(t, TPPTargetsProxy(policy, "my-app"))
 	assert.Equal(t, 2, TPPParanoia(policy))
+}
+
+func tppTargeting(name string, refs ...gatewayv1alpha2.LocalPolicyTargetReferenceWithSectionName) *networkingv1alpha.TrafficProtectionPolicy {
+	return &networkingv1alpha.TrafficProtectionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		Spec: networkingv1alpha.TrafficProtectionPolicySpec{
+			Mode:       networkingv1alpha.TrafficProtectionPolicyEnforce,
+			TargetRefs: refs,
+		},
+	}
+}
+
+func tppRef(kind, name, section string) gatewayv1alpha2.LocalPolicyTargetReferenceWithSectionName {
+	ref := gatewayv1alpha2.LocalPolicyTargetReferenceWithSectionName{
+		LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{
+			Group: gatewayv1.GroupName,
+			Kind:  gatewayv1.Kind(kind),
+			Name:  gatewayv1.ObjectName(name),
+		},
+	}
+	if section != "" {
+		ref.SectionName = ptr.To(gatewayv1.SectionName(section))
+	}
+	return ref
+}
+
+func ruleProxy(name string, rules ...string) *networkingv1alpha.HTTPProxy {
+	proxy := &networkingv1alpha.HTTPProxy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+	for _, r := range rules {
+		proxy.Spec.Rules = append(proxy.Spec.Rules, networkingv1alpha.HTTPProxyRule{
+			Name:     ptr.To(gatewayv1.SectionName(r)),
+			Backends: []networkingv1alpha.HTTPProxyRuleBackend{{Endpoint: "https://origin.example.com"}},
+		})
+	}
+	return proxy
+}
+
+func governedBy(p Protection) map[string]string {
+	out := map[string]string{}
+	for _, r := range p.Rules {
+		if r.Policy == nil {
+			out[r.Rule] = ""
+			continue
+		}
+		out[r.Rule] = r.Policy.Name
+	}
+	return out
+}
+
+func aged(p *networkingv1alpha.TrafficProtectionPolicy, minutes int) networkingv1alpha.TrafficProtectionPolicy {
+	p.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, minutes, 0, 0, time.UTC))
+	return *p
+}
+
+func TestResolveProtection(t *testing.T) {
+	t.Parallel()
+
+	proxy := ruleProxy("my-app", "api", "web")
+	gateway := tppTargeting("my-app", tppRef("Gateway", "my-app", ""))
+	route := tppTargeting("edge-waf", tppRef("HTTPRoute", "my-app", ""))
+	apiRule := tppTargeting("api-waf", tppRef("HTTPRoute", "my-app", "api"))
+	gatewayListener := tppTargeting("listener-waf", tppRef("Gateway", "my-app", "https"))
+	otherRoute := tppTargeting("other-waf", tppRef("HTTPRoute", "other-app", ""))
+	otherRule := tppTargeting("other-rule-waf", tppRef("HTTPRoute", "other-app", "api"))
+
+	tests := []struct {
+		name     string
+		policies []networkingv1alpha.TrafficProtectionPolicy
+		governed map[string]string
+		summary  string
+	}{
+		{
+			name:     "none",
+			governed: map[string]string{"api": "", "web": ""},
+		},
+		{
+			name:     "gateway",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{*gateway},
+			governed: map[string]string{"api": "my-app", "web": "my-app"},
+			summary:  "Enforce",
+		},
+		{
+			name:     "gateway listener covers every rule",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{*gatewayListener},
+			governed: map[string]string{"api": "listener-waf", "web": "listener-waf"},
+			summary:  "Enforce",
+		},
+		{
+			name:     "route",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{*route},
+			governed: map[string]string{"api": "edge-waf", "web": "edge-waf"},
+			summary:  "Enforce",
+		},
+		{
+			name:     "route beats an older gateway policy",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{aged(gateway.DeepCopy(), 0), aged(route.DeepCopy(), 5)},
+			governed: map[string]string{"api": "edge-waf", "web": "edge-waf"},
+			summary:  "Enforce",
+		},
+		{
+			name:     "rule beats an older route policy",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{aged(route.DeepCopy(), 0), aged(apiRule.DeepCopy(), 5)},
+			governed: map[string]string{"api": "api-waf", "web": "edge-waf"},
+			summary:  "mixed",
+		},
+		{
+			name:     "rule only",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{*apiRule},
+			governed: map[string]string{"api": "api-waf", "web": ""},
+			summary:  "mixed",
+		},
+		{
+			name: "older of two route policies wins",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{
+				aged(tppTargeting("a-newer", tppRef("HTTPRoute", "my-app", "")), 9),
+				aged(tppTargeting("z-older", tppRef("HTTPRoute", "my-app", "")), 1),
+			},
+			governed: map[string]string{"api": "z-older", "web": "z-older"},
+			summary:  "Enforce",
+		},
+		{
+			name: "name breaks a timestamp tie",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{
+				*tppTargeting("b-waf", tppRef("Gateway", "my-app", "")),
+				*tppTargeting("a-waf", tppRef("Gateway", "my-app", "")),
+			},
+			governed: map[string]string{"api": "a-waf", "web": "a-waf"},
+			summary:  "Enforce",
+		},
+		{
+			name:     "another load balancer's route and rule",
+			policies: []networkingv1alpha.TrafficProtectionPolicy{*otherRoute, *otherRule},
+			governed: map[string]string{"api": "", "web": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := ResolveProtection(proxy, tt.policies)
+			assert.Equal(t, tt.governed, governedBy(got))
+			assert.Equal(t, tt.summary, got.Summary())
+			assert.Equal(t, tt.summary != "", got.Attached())
+			assert.Equal(t, tt.summary == "mixed", got.Mixed())
+		})
+	}
+}
+
+func TestResolveProtectionLabelsUnnamedRulesByPath(t *testing.T) {
+	t.Parallel()
+
+	proxy := newProxy(t, urlBackend("https://origin.example.com"))
+	got := ResolveProtection(proxy, []networkingv1alpha.TrafficProtectionPolicy{
+		*tppTargeting("edge-waf", tppRef("HTTPRoute", "my-app", "")),
+	})
+	require.Len(t, got.Rules, 1)
+	assert.Equal(t, "/", got.Rules[0].Rule)
+	assert.Equal(t, "edge-waf", got.Uniform().Name)
+}
+
+func TestTPPOtherTargetsAndWithoutProxy(t *testing.T) {
+	t.Parallel()
+
+	shared := tppTargeting("shared",
+		tppRef("Gateway", "my-app", ""),
+		tppRef("HTTPRoute", "my-app", "api"),
+		tppRef("HTTPRoute", "other-app", "web"),
+	)
+	assert.Equal(t, []string{"HTTPRoute/other-app rule web"}, TPPOtherTargets(shared, "my-app"))
+
+	detached := TPPWithoutProxy(shared, "my-app")
+	require.Len(t, detached.Spec.TargetRefs, 1)
+	assert.Equal(t, gatewayv1.ObjectName("other-app"), detached.Spec.TargetRefs[0].Name)
+	assert.Len(t, shared.Spec.TargetRefs, 3)
+
+	assert.Empty(t, TPPOtherTargets(tppTargeting("own", tppRef("Gateway", "my-app", "")), "my-app"))
+}
+
+func TestApplyTPPUpdateKeepsDetectionAtOrAboveBlocking(t *testing.T) {
+	t.Parallel()
+
+	current, err := BuildTPP(WAFInput{ProxyName: "my-app", Mode: networkingv1alpha.TrafficProtectionPolicyObserve})
+	require.NoError(t, err)
+	current.Spec.RuleSets[0].OWASPCoreRuleSet.ParanoiaLevels = networkingv1alpha.ParanoiaLevels{Blocking: 1, Detection: 4}
+
+	updated, err := ApplyTPPUpdate(current, "", 3)
+	require.NoError(t, err)
+	assert.Equal(t, networkingv1alpha.TrafficProtectionPolicyObserve, updated.Spec.Mode)
+	assert.Equal(t, networkingv1alpha.ParanoiaLevels{Blocking: 3, Detection: 4}, updated.Spec.RuleSets[0].OWASPCoreRuleSet.ParanoiaLevels)
+
+	updated, err = ApplyTPPUpdate(current, networkingv1alpha.TrafficProtectionPolicyEnforce, 0)
+	require.NoError(t, err)
+	assert.Equal(t, networkingv1alpha.ParanoiaLevels{Blocking: 1, Detection: 4}, updated.Spec.RuleSets[0].OWASPCoreRuleSet.ParanoiaLevels)
 }
 
 func TestGenerateHtpasswd(t *testing.T) {

@@ -150,7 +150,7 @@ Passwords are never printed and must come from stdin — never put one in a comm
 
 `auth list` and `describe` also report basic auth attached to one rule through a manifest (a `SecurityPolicy` whose target is the load balancer's route with a `sectionName`). Each policy shows the rules it guards, its usernames, and `accepted`, `pending` or `not accepted: <reason>`. `auth set` and `unset` touch only the policy named after the load balancer.
 
-`tpp` is an alias for `waf`. `--paranoia` sets the blocking and detection levels together and takes 1 to 4, but the portal offers only 1 and 2.
+`tpp` is an alias for `waf`. `--paranoia` takes 1 to 4, but the portal offers only 1 and 2. On a new policy it sets the blocking and detection levels together. On an existing one it sets the blocking level and raises detection to match only if detection is lower. `waf set` changes only the flags you pass.
 
 ## What you cannot get here
 
@@ -177,7 +177,7 @@ Two things status does not report at all: whether Datum's edge can actually serv
 
 ## Advanced: policies the plugin does not cover
 
-Attach these by manifest when you need rate limiting, OIDC, or WAF rule tuning. All attach via `targetRefs` to the Gateway derived from the load balancer, which carries the same name.
+Attach these by manifest when you need rate limiting, OIDC, or WAF rule tuning. Each attaches through `targetRefs` to the Gateway derived from the load balancer, which carries the same name. A WAF policy can instead target one rule, as the next section describes.
 
 ### WAF rule exclusions and score thresholds
 
@@ -203,6 +203,10 @@ spec:
 ```
 
 Keep `detection` at or above `blocking`, so you can preview stricter rules in the logs before enforcing them.
+
+Target the Gateway to protect the whole load balancer, as `waf set` does. To protect only some rules, target the load balancer's HTTPRoute, which carries the same name, and set `sectionName` to a rule's name. A route without `sectionName` covers every rule.
+
+Each rule gets one policy: one on that rule, else one on the route, else one on the Gateway. When several match at the same level, the oldest wins. `describe` and `waf describe` show the policy in force. When rules differ, they print `mixed` and one line per rule, and `list` prints `mixed`. The rule that redirects HTTP to HTTPS is left out of the per-rule report, so a WAF on every other rule is not reported as `mixed`. `waf set` then refuses and lists each rule's policy, and it also refuses a policy that protects another load balancer. `waf disable` and `delete` remove every policy on the load balancer, and detach a shared policy instead of deleting it.
 
 ### Rate limiting and circuit breaking
 

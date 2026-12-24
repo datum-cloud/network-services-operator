@@ -133,12 +133,15 @@ func runDescribe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if tpp, err := findTPPForProxy(cmd.Context(), c, proxy.Name); err != nil {
+	if prot, err := resolveProtection(cmd.Context(), c, proxy); err != nil {
 		_, _ = fmt.Fprintf(out, "Traffic protection: %s\n", err.Error())
-	} else if tpp == nil {
-		_, _ = fmt.Fprintln(out, "Traffic protection: off")
-	} else {
+	} else if tpp := prot.Uniform(); tpp != nil {
 		_, _ = fmt.Fprintf(out, "Traffic protection: %s (paranoia %d)\n", spec.TPPMode(tpp), spec.TPPParanoia(tpp))
+	} else if prot.Mixed() {
+		_, _ = fmt.Fprintln(out, "Traffic protection: mixed")
+		_, _ = fmt.Fprint(out, protectionByRule(prot))
+	} else {
+		_, _ = fmt.Fprintln(out, "Traffic protection: off")
 	}
 
 	if entries, err := listBasicAuth(cmd.Context(), c, proxy.Name); err != nil {

@@ -99,8 +99,13 @@ TrafficProtectionPolicySpec defines the desired state of TrafficProtectionPolicy
         <td><b><a href="#trafficprotectionpolicyspectargetrefsindex">targetRefs</a></b></td>
         <td>[]object</td>
         <td>
-          TargetRefs are the names of the Gateway resources this policy
-is being attached to.<br/>
+          TargetRefs are the Gateway or HTTPRoute resources this policy is
+attached to. A Gateway target covers every route on it. An HTTPRoute
+target covers that route, or only the named rule when SectionName is
+set. An HTTPProxy's Gateway and HTTPRoute share the HTTPProxy's name.
+Each rule is governed by one policy: a rule target, else a route
+target, else a Gateway target, with the oldest policy winning a tie.
+A Gateway target's SectionName is not honored.<br/>
         </td>
         <td>true</td>
       </tr><tr>

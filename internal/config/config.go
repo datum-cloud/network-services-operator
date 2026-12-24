@@ -1678,12 +1678,24 @@ type DownstreamClientTrafficConfig struct {
 	// only http/1.1.
 	// +optional
 	ALPNProtocols []envoygatewayv1alpha1.ALPNProtocol `json:"alpnProtocols,omitempty"`
+
+	// ECDHCurves lists the key exchange groups the edge accepts, most preferred
+	// first. Envoy picks the first one the client also supports. The list
+	// replaces Envoy's default of X25519 and P-256, so a group left off it is
+	// refused. Unset leaves the default.
+	// +optional
+	ECDHCurves []string `json:"ecdhCurves,omitempty"`
 }
 
 // IsEmpty reports whether nothing is set, so no policy is written.
 func (c DownstreamClientTrafficConfig) IsEmpty() bool {
-	return c.HTTP2 == nil && c.HTTP3 == nil && len(c.ALPNProtocols) == 0
+	return c.HTTP2 == nil && c.HTTP3 == nil && len(c.ALPNProtocols) == 0 && len(c.ECDHCurves) == 0
 }
+
+// knownECDHCurves are the group names Envoy's BoringSSL accepts. Envoy refuses
+// a listener that names any other, and every tenant's HTTPS listener carries
+// this list, so a typo would take all of them down.
+var knownECDHCurves = []string{"X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"}
 
 // http2WindowMin and http2WindowMax bound an HTTP/2 window [bytes] as Envoy
 // validates it (HTTP2ProtocolOptions, config/core/v3/protocol.proto). Envoy
@@ -1695,14 +1707,14 @@ const (
 )
 
 // validate refuses an HTTP/2 window or ALPN protocol the edge would ignore
-// without saying so.
+// without saying so, and an ECDH curve Envoy would refuse the listener for.
 func (c DownstreamClientTrafficConfig) validate() error {
-	alpnErr := validateALPNProtocols(c.ALPNProtocols)
+	tlsErr := errors.Join(validateALPNProtocols(c.ALPNProtocols), validateECDHCurves(c.ECDHCurves))
 	if c.HTTP2 == nil {
-		return alpnErr
+		return tlsErr
 	}
 	return errors.Join(
-		alpnErr,
+		tlsErr,
 		validateHTTP2Window("initialStreamWindowSize", c.HTTP2.InitialStreamWindowSize),
 		validateHTTP2Window("initialConnectionWindowSize", c.HTTP2.InitialConnectionWindowSize),
 	)
@@ -1716,6 +1728,19 @@ func validateALPNProtocols(protocols []envoygatewayv1alpha1.ALPNProtocol) error 
 			envoygatewayv1alpha1.HTTPProtocolVersion1_0:
 		default:
 			return fmt.Errorf("downstreamClientTraffic.alpnProtocols must each be h2, http/1.1 or http/1.0, got %q", p)
+		}
+	}
+	return nil
+}
+
+func validateECDHCurves(curves []string) error {
+	for i, curve := range curves {
+		if !slices.Contains(knownECDHCurves, curve) {
+			return fmt.Errorf("downstreamClientTraffic.ecdhCurves must each be one of %s, got %q",
+				strings.Join(knownECDHCurves, ", "), curve)
+		}
+		if slices.Contains(curves[:i], curve) {
+			return fmt.Errorf("downstreamClientTraffic.ecdhCurves lists %q twice", curve)
 		}
 	}
 	return nil

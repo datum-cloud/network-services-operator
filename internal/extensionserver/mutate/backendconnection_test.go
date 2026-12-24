@@ -134,6 +134,37 @@ func TestApplyBackendConnectionDefaults_KeepsCustomerValues(t *testing.T) {
 	assert.Same(t, vhostLevel, rcVhost.VirtualHosts[0].GetRetryPolicy())
 }
 
+func TestApplyBackendConnectionDefaults_BuildsValidOptionsWhenAbsent(t *testing.T) {
+	cl := clusterNamed(testClusterName())
+
+	nc, _, err := ApplyBackendConnectionDefaults([]*clusterv3.Cluster{cl}, nil, vpcPodPolicyIndex(testTenantID), connDefaultsOn())
+	require.NoError(t, err)
+	assert.Equal(t, 1, nc)
+
+	opts := &httpv3.HttpProtocolOptions{}
+	require.NoError(t, cl.GetTypedExtensionProtocolOptions()[httpProtocolOptionsKey].UnmarshalTo(opts))
+	require.NoError(t, opts.ValidateAll())
+	assert.NotNil(t, opts.GetExplicitHttpConfig().GetHttpProtocolOptions())
+	assert.Equal(t, 60*time.Second, opts.GetCommonHttpProtocolOptions().GetIdleTimeout().AsDuration())
+}
+
+func TestApplyBackendConnectionDefaults_FillsMissingUpstreamProtocolOptions(t *testing.T) {
+	packed, err := anypb.New(&httpv3.HttpProtocolOptions{
+		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{MaxRequestsPerConnection: wrapperspb.UInt32(100)},
+	})
+	require.NoError(t, err)
+	cl := clusterNamed(testClusterName())
+	cl.TypedExtensionProtocolOptions = map[string]*anypb.Any{httpProtocolOptionsKey: packed}
+
+	_, _, err = ApplyBackendConnectionDefaults([]*clusterv3.Cluster{cl}, nil, vpcPodPolicyIndex(testTenantID), connDefaultsOn())
+	require.NoError(t, err)
+
+	opts := &httpv3.HttpProtocolOptions{}
+	require.NoError(t, cl.GetTypedExtensionProtocolOptions()[httpProtocolOptionsKey].UnmarshalTo(opts))
+	require.NoError(t, opts.ValidateAll())
+	assert.EqualValues(t, 100, opts.GetCommonHttpProtocolOptions().GetMaxRequestsPerConnection().GetValue())
+}
+
 func TestApplyBackendConnectionDefaults_PreservesExistingHTTPProtocolOptions(t *testing.T) {
 	packed, err := anypb.New(&httpv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{MaxRequestsPerConnection: wrapperspb.UInt32(100)},

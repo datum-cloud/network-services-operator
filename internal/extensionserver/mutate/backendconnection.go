@@ -137,6 +137,15 @@ func applyClusterConnectionDefaults(cl *clusterv3.Cluster, cfg BackendConnection
 			opts.CommonHttpProtocolOptions = &corev3.HttpProtocolOptions{}
 		}
 		opts.CommonHttpProtocolOptions.IdleTimeout = durationpb.New(cfg.UpstreamIdleTimeout)
+		if opts.GetUpstreamProtocolOptions() == nil {
+			opts.UpstreamProtocolOptions = &httpv3.HttpProtocolOptions_ExplicitHttpConfig_{
+				ExplicitHttpConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig{
+					ProtocolConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+						HttpProtocolOptions: &corev3.Http1ProtocolOptions{},
+					},
+				},
+			}
+		}
 		packed, err := anypb.New(opts)
 		if err != nil {
 			return changed, fmt.Errorf("marshal http protocol options: %w", err)

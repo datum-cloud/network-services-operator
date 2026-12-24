@@ -1619,7 +1619,7 @@ func (r *GatewayReconciler) ensureHostnamesClaimed(
 				// Still in use
 				continue
 			}
-			if err := downstreamClusterClient.Delete(ctx, &configMap); err != nil {
+			if err := downstreamClusterClient.Delete(ctx, &configMap); client.IgnoreNotFound(err) != nil {
 				return nil, nil, nil, fmt.Errorf("failed to delete hostname claim configmap: %w", err)
 			}
 		}

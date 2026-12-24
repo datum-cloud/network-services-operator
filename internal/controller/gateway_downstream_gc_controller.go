@@ -134,7 +134,7 @@ func (r *GatewayDownstreamGCReconciler) Reconcile(ctx context.Context, req GVKRe
 				logger.Info("deleting endpointslice", "namespace", downstreamObjectMeta.Namespace, jsonKeyName, resourceName)
 
 				if dt := endpointSlice.GetDeletionTimestamp(); dt == nil {
-					if err := r.DownstreamCluster.GetClient().Delete(ctx, endpointSlice); err != nil {
+					if err := r.DownstreamCluster.GetClient().Delete(ctx, endpointSlice); client.IgnoreNotFound(err) != nil {
 						return ctrl.Result{}, fmt.Errorf("failed to delete endpointslice: %w", err)
 					}
 				}

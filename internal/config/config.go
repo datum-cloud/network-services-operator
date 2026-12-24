@@ -1737,8 +1737,6 @@ func validateHTTP2Window(field string, size *resource.Quantity) error {
 	return nil
 }
 
-// +k8s:deepcopy-gen=true
-
 // BackendConnectionDefaultsConfig configures connection lifetime and retry
 // defaults for VPC backends. After an instance restarts it keeps its address,
 // but the edge Envoy still holds pooled HTTP/1.1 connections to the old copy.
@@ -1773,6 +1771,8 @@ type BackendConnectionDefaultsConfig struct {
 	// after a connection reset, a connect failure or a 408. Defaults to 1.
 	RetryCount uint32 `json:"retryCount,omitempty"`
 }
+
+// +k8s:deepcopy-gen=true
 
 // ErrorPageConfig configures the branded data-plane error page. When enabled,
 // the extension server attaches an Envoy local_reply_config to every

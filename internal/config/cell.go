@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -123,6 +125,63 @@ type GalacticCellConfig struct {
 	// for sandboxes whose conflist names it, so their teardown retries until
 	// the plugin is installed again.
 	HypervisorHostOnlyPorts []uint16 `json:"hypervisorHostOnlyPorts,omitempty"`
+
+	// ProxyAttachments creates a VPCAttachment on this cell's cluster for each
+	// Envoy proxy node that sits beside a VPC backend. Disabled unless enabled;
+	// turning it off deletes the attachments it created.
+	ProxyAttachments ProxyAttachmentsConfig `json:"proxyAttachments,omitempty"`
+}
+
+// +k8s:deepcopy-gen=true
+
+// ProxyAttachmentsConfig configures the VPCAttachments created for Envoy
+// proxies that reach backends through Galactic.
+type ProxyAttachmentsConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Namespace holds the proxy pods and the attachments created for them.
+	// Required.
+	Namespace string `json:"namespace,omitempty"`
+
+	// PodSelector selects the proxy pods. Defaults to the labels Envoy Gateway
+	// puts on the proxies it manages.
+	PodSelector map[string]string `json:"podSelector,omitempty"`
+
+	// ProxyName identifies the proxy fleet on its attachments. Defaults to
+	// "envoy".
+	ProxyName string `json:"proxyName,omitempty"`
+
+	// GatewayAddressPrefix is the IPv6 prefix proxy gateway addresses are
+	// drawn from. Required when enabled.
+	GatewayAddressPrefix string `json:"gatewayAddressPrefix,omitempty"`
+
+	// DeletionGracePeriod is how long an attachment stays after its proxy pod
+	// or last backend disappears before it is deleted. Zero means 30 seconds.
+	DeletionGracePeriod metav1.Duration `json:"deletionGracePeriod,omitempty"`
+}
+
+// DefaultProxyAttachmentDeletionGracePeriod applies when deletionGracePeriod is
+// zero.
+const DefaultProxyAttachmentDeletionGracePeriod = 30 * time.Second
+
+// Prefix returns the validated gateway address prefix.
+func (c ProxyAttachmentsConfig) Prefix() (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(c.GatewayAddressPrefix)
+	if err != nil || !prefix.Addr().Is6() || prefix.Bits() > 126 {
+		return netip.Prefix{}, fmt.Errorf("gatewayAddressPrefix must be an IPv6 prefix of at most /126, got %q", c.GatewayAddressPrefix)
+	}
+	return prefix, nil
+}
+
+func (c ProxyAttachmentsConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if c.Namespace == "" {
+		return fmt.Errorf("namespace is required when enabled")
+	}
+	_, err := c.Prefix()
+	return err
 }
 
 const maxHostOnlyPorts = 4
@@ -150,6 +209,12 @@ func (c *CellControllerManager) Validate() error {
 		default:
 			return fmt.Errorf("galactic.attachmentMode must be Netns, Hypervisor, or HypervisorDeclared")
 		}
+	}
+	if c.Galactic.ProxyAttachments.Enabled && !c.Galactic.Enabled {
+		return fmt.Errorf("galactic.proxyAttachments.enabled needs galactic.enabled")
+	}
+	if err := c.Galactic.ProxyAttachments.validate(); err != nil {
+		return fmt.Errorf("galactic.proxyAttachments: %w", err)
 	}
 	if err := validateHostOnlyPorts(c.Galactic.HypervisorHostOnlyPorts); err != nil {
 		return fmt.Errorf("galactic.hypervisorHostOnlyPorts: %w", err)

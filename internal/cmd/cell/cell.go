@@ -362,6 +362,17 @@ func controllerRegistrations(
 					HypervisorHostOnlyPorts: serverConfig.Galactic.HypervisorHostOnlyPorts,
 				}).SetupWithManager(mgr.GetLocalManager())
 			}},
+			namedSetup{"galactic-proxyattachment", func() (bool, error) {
+				cfg := serverConfig.Galactic.ProxyAttachments
+				if !cfg.Enabled && cfg.Namespace == "" {
+					return false, nil
+				}
+				reconciler, err := newProxyAttachmentReconciler(cfg)
+				if err != nil {
+					return false, err
+				}
+				return true, reconciler.SetupWithManager(mgr.GetLocalManager())
+			}},
 		)
 	}
 	registrations = append(registrations,
@@ -430,6 +441,39 @@ func controllerRegistrations(
 	}})
 
 	return registrations
+}
+
+// newProxyAttachmentReconciler applies the defaults of the proxy attachment
+// settings. A disabled configuration still builds a reconciler, which removes
+// the attachments an earlier run created; it needs only the namespace.
+func newProxyAttachmentReconciler(cfg config.ProxyAttachmentsConfig) (*galacticcontroller.ProxyAttachmentReconciler, error) {
+	reconciler := &galacticcontroller.ProxyAttachmentReconciler{
+		Enabled:             cfg.Enabled,
+		Namespace:           cfg.Namespace,
+		PodSelector:         cfg.PodSelector,
+		ProxyName:           cfg.ProxyName,
+		DeletionGracePeriod: cfg.DeletionGracePeriod.Duration,
+	}
+	if cfg.Enabled {
+		prefix, err := cfg.Prefix()
+		if err != nil {
+			return nil, err
+		}
+		reconciler.GatewayPrefix = prefix
+	}
+	if reconciler.DeletionGracePeriod == 0 {
+		reconciler.DeletionGracePeriod = config.DefaultProxyAttachmentDeletionGracePeriod
+	}
+	if reconciler.ProxyName == "" {
+		reconciler.ProxyName = "envoy"
+	}
+	if len(reconciler.PodSelector) == 0 {
+		reconciler.PodSelector = map[string]string{
+			"app.kubernetes.io/name":       "envoy",
+			"app.kubernetes.io/managed-by": "envoy-gateway",
+		}
+	}
+	return reconciler, nil
 }
 
 // newHubCluster connects a cell to the federation hub it publishes to. A cell

@@ -115,9 +115,10 @@ const (
 	// the opposite of anything being available to serve.
 	NetworkInterfaceHolderAvailable = "HolderAvailable"
 
-	// NetworkInterfaceAddressesReleased is written only while the interface is
-	// being deleted. It is False with reason ReleaseBlocked when an address
-	// cannot be handed back to IPAM and the deletion is held open on it.
+	// NetworkInterfaceAddressesReleased is written only when an address cannot
+	// be handed back to IPAM, which holds the interface open: its own deletion,
+	// or the deletion of the claim that releases it. It is then False with
+	// reason ReleaseBlocked.
 	NetworkInterfaceAddressesReleased = "AddressesReleased"
 
 	// NetworkInterfaceDNSConfigured is reported by the provider after applying

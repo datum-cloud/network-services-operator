@@ -1556,6 +1556,13 @@ func markReleasing(ctx context.Context, cl client.Client, claim *networkingv1alp
 		networkingv1alpha.NetworkInterfaceClaimPrepared,
 		networkingv1alpha.NetworkInterfaceClaimReady,
 	} {
+		// A blocked release is the more specific report. Overwriting it here and
+		// restoring it after the retry would write status twice per pass, and each
+		// write requeues the claim past its error backoff.
+		if existing := apimeta.FindStatusCondition(claim.Status.Conditions, conditionType); existing != nil &&
+			existing.Reason == networkingv1alpha.NetworkInterfaceClaimReasonReleaseBlocked {
+			continue
+		}
 		changed = apimeta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{
 			Type:               conditionType,
 			Status:             metav1.ConditionFalse,

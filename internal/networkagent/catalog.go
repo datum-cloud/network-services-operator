@@ -453,6 +453,12 @@ func claimRefusals() []ReasonInfo {
 			Skill:            SkillInterfaceTriage,
 			ExpectedDuration: windowControlPlane,
 		}},
+		{networkingv1alpha.NetworkInterfaceClaimReasonReleaseBlocked, ReasonInfo{
+			Actionability: ActionabilityPlatform, Scope: ScopeInstance,
+			Explanation: "Datum cannot hand this instance's address back, so its network interface is being kept " +
+				"until it can. The removal of the instance waits on it.",
+			Remediation: remediationEscalate, Skill: SkillInterfaceTriage,
+		}},
 		{networkingv1alpha.NetworkInterfaceClaimReasonProjectNamespaceNotFound, ReasonInfo{
 			Actionability: ActionabilityPlatform, Scope: ScopeNetwork,
 			Explanation: "Your project is missing something Datum sets up when the project is created, so no instance can be given an address.",
@@ -608,6 +614,15 @@ var interfaceCatalog = slices.Concat(
 					"failing, or shutting down. The network is fine; the instance is the thing to look at.",
 				Remediation: "Look at the workload this instance belongs to and why it is not available.",
 				Skill:       SkillServiceNotServing,
+			}),
+		entry(KindNetworkInterface, networkingv1alpha.NetworkInterfaceAddressesReleased,
+			networkingv1alpha.NetworkInterfaceReasonReleaseBlocked, ReasonInfo{
+				Actionability: ActionabilityPlatform,
+				Scope:         ScopeInstance,
+				Explanation: "Datum cannot hand this interface's address back, so the interface is being kept " +
+					"until it can. Its removal waits on it.",
+				Remediation: remediationEscalate,
+				Skill:       SkillInterfaceTriage,
 			}),
 		entry(KindNetworkInterface, networkingv1alpha.NetworkInterfaceHolderAvailable,
 			networkingv1alpha.NetworkInterfaceReasonHolderReleased, ReasonInfo{

@@ -356,3 +356,47 @@ func TestARetryFromAStaleReadCannotDropAnotherFamilysPendingRelease(t *testing.T
 	require.Empty(t, pendingAllocationReleases(stale),
 		"a refused write leaves the in-memory holder as it was read")
 }
+
+// A claim that holds its own pending release reports the block on Ready. A
+// pass that wrote Releasing and then ReleaseBlocked would move the claim's
+// resourceVersion twice, and the claim watch requeues on every write, past the
+// error backoff.
+func TestABlockedClaimReleaseWritesStatusOnlyOnce(t *testing.T) {
+	s := newScenario(t, true, []networkingv1alpha.IPFamily{networkingv1alpha.IPv6Protocol})
+	claim := s.createClaim("gone", networkingv1alpha.NetworkInterfaceClaimSpec{
+		InterfaceName: "eth0",
+		IPFamilies:    []networkingv1alpha.IPFamily{networkingv1alpha.IPv6Protocol},
+	})
+	s.reconcile(claim)
+
+	// With the interface gone, the claim is the holder of the release.
+	iface, err := s.getInterface("gone")
+	require.NoError(t, err)
+	iface.Finalizers = nil
+	require.NoError(t, s.client.Update(s.ctx, iface))
+	require.NoError(t, s.client.Delete(s.ctx, iface))
+
+	allocation := allocationNameFor("gone-f-ipv6")
+	s.ipam.refuseAllocationRelease(allocation, apierrors.NewForbidden(
+		ipamv1alpha1.SchemeGroupVersion.WithResource("ipallocations").GroupResource(),
+		allocation, errors.New("not permitted")))
+
+	require.NoError(t, s.client.Delete(s.ctx, s.getClaim("gone")))
+	key := client.ObjectKeyFromObject(claim)
+	pass := func() string {
+		t.Helper()
+		_, err := s.reconciler.reconcileClaim(s.ctx, s.client, s.events, key)
+		require.Error(t, err, "a refused release is retried")
+		return s.getClaim("gone").ResourceVersion
+	}
+
+	pass()
+	blocked := apimeta.FindStatusCondition(s.getClaim("gone").Status.Conditions, networkingv1alpha.NetworkInterfaceClaimReady)
+	require.NotNil(t, blocked)
+	require.Equal(t, networkingv1alpha.NetworkInterfaceClaimReasonReleaseBlocked, blocked.Reason)
+
+	settled := pass()
+	for range 3 {
+		require.Equal(t, settled, pass(), "a pass that changes nothing writes nothing")
+	}
+}

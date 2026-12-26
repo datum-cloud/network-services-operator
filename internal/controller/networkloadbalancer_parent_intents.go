@@ -57,6 +57,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 		return ctrl.Result{}, err
 	}
 	var desired []api.NetworkLoadBalancerCellIntent
+	held := map[string]bool{}
 	namespacePending := false
 	if present && parent.DeletionTimestamp.IsZero() {
 		strategy := downstreamclient.NewMappedNamespaceResourceStrategy(project, projectClient, hub)
@@ -85,7 +86,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 						return ctrl.Result{}, err
 					}
 				}
-				wanted, err := buildNetworkLoadBalancerCellIntents(ctx, projectClient, project, namespace, route)
+				wanted, heldNames, err := buildNetworkLoadBalancerCellIntentSet(ctx, projectClient, project, namespace, route)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
@@ -93,6 +94,9 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 					if intent.Spec.Source.ParentUID == string(parent.UID) {
 						desired = append(desired, intent)
 					}
+				}
+				for _, name := range heldNames {
+					held[name] = true
 				}
 			}
 		}
@@ -104,7 +108,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 			return ctrl.Result{}, err
 		}
 	}
-	pending, err := reconcileParentHubIntents(ctx, hub, project, key, desired)
+	pending, err := reconcileParentHubIntents(ctx, hub, project, key, desired, held)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -146,7 +150,7 @@ func parentPublishedIntents(ctx context.Context, hub client.Client, project stri
 	}), nil
 }
 
-func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired []api.NetworkLoadBalancerCellIntent) (bool, error) {
+func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired []api.NetworkLoadBalancerCellIntent, held map[string]bool) (bool, error) {
 	existing, err := parentPublishedIntents(ctx, hub, project, key)
 	if err != nil {
 		return false, err
@@ -161,7 +165,7 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 		if intent.Spec.Allocation != nil {
 			continue
 		}
-		if _, keep := wanted[intent.Name]; keep {
+		if _, keep := wanted[intent.Name]; keep || held[intent.Name] {
 			continue
 		}
 		if intentWithdrawalAcknowledged(intent) {

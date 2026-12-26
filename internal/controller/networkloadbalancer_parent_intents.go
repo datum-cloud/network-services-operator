@@ -157,7 +157,7 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 	if err != nil {
 		return false, err
 	}
-	desired, kept := keepServingHeldIntents(desired, existing, held)
+	desired = keepServingHeldIntents(desired, existing, held)
 	wanted := make(map[string]api.NetworkLoadBalancerCellIntent, len(desired))
 	for _, intent := range desired {
 		wanted[intent.Name] = intent
@@ -168,7 +168,7 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 		if intent.Spec.Allocation != nil {
 			continue
 		}
-		if _, keep := wanted[intent.Name]; keep || kept[intent.Name] {
+		if _, keep := wanted[intent.Name]; keep {
 			continue
 		}
 		if intentWithdrawalAcknowledged(intent) {
@@ -204,11 +204,12 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 	return pending, nil
 }
 
-// keepServingHeldIntents returns the names of held intents that stay as they
-// are: already serving on the hub, same network and address group. They join
-// the conflict check with desired, so any intent that conflicts is withdrawn.
-func keepServingHeldIntents(desired, existing, held []api.NetworkLoadBalancerCellIntent) ([]api.NetworkLoadBalancerCellIntent, map[string]bool) {
-	var kept []api.NetworkLoadBalancerCellIntent
+// keepServingHeldIntents republishes held intents that are already serving on
+// the hub with the same network and address group. The published spec stays,
+// but the backends are the current ones. Kept intents join the conflict check
+// with desired, so an overlapping pair is withdrawn together.
+func keepServingHeldIntents(desired, existing, held []api.NetworkLoadBalancerCellIntent) []api.NetworkLoadBalancerCellIntent {
+	combined := slices.Clone(desired)
 	for _, h := range held {
 		i := slices.IndexFunc(existing, func(e api.NetworkLoadBalancerCellIntent) bool { return e.Name == h.Name })
 		if i < 0 || existing[i].Spec.Allocation != nil || !cellIntentRequestsServing(&existing[i]) || !cellIntentRequestsServing(&h) {
@@ -221,17 +222,12 @@ func keepServingHeldIntents(desired, existing, held []api.NetworkLoadBalancerCel
 		if e.AddressGroup != nil && (e.AddressGroup.UID != want.AddressGroup.UID || e.AddressGroup.Revision != want.AddressGroup.Revision) {
 			continue
 		}
-		kept = append(kept, existing[i])
+		h.Spec = *e.DeepCopy()
+		h.Spec.Backends = slices.Clone(want.Backends)
+		combined = append(combined, h)
 	}
-	combined := append(slices.Clone(desired), kept...)
 	withdrawConflictingCellIntents(combined)
-	keep := map[string]bool{}
-	for _, k := range combined[len(desired):] {
-		if cellIntentRequestsServing(&k) {
-			keep[k.Name] = true
-		}
-	}
-	return combined[:len(desired)], keep
+	return combined
 }
 
 func acknowledgeRetiredAllocations(ctx context.Context, cl client.Client, parent *api.NetworkLoadBalancer, intents []api.NetworkLoadBalancerCellIntent) error {

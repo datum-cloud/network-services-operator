@@ -199,3 +199,22 @@ func TestCellIntentWithdrawsOldVIPWhenReplacedWhileStale(t *testing.T) {
 	require.Equal(t, "2001:db8::1", got[0].Spec.VIP)
 	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, got[0].Spec.State)
 }
+
+func TestCellIntentRefreshesBackendsOfHeldIntent(t *testing.T) {
+	f := newServingFixture(t)
+	var old networkingv1alpha.NetworkInterface
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKey{Namespace: "test", Name: "member"}, &old))
+	require.NoError(t, f.project.Delete(f.ctx, &old))
+	require.NoError(t, f.project.Create(f.ctx, testRouteMember("replacement", true, "fd00::2/128")))
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	f.parent.Generation = 6
+	require.NoError(t, f.project.Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got := f.intents(t)
+	require.Len(t, got, 1)
+	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentValidate, got[0].Spec.State)
+	require.Len(t, got[0].Spec.Backends, 1)
+	require.Equal(t, "source-replacement", got[0].Spec.Backends[0].SourceUID)
+}

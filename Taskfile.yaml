@@ -83,10 +83,16 @@ tasks:
           fi
       silent: false
 
+  generate-federation-interpreters:
+    desc: Generate federation resource interpreters from the shared Lua source
+    cmds:
+      - bash config/federation/interpreters/build.sh
+
   test-federation-interpreters:
-    desc: Run the Karmada resource-interpreter scripts in config/federation against fixtures in Karmada's own Lua VM (no cluster)
+    desc: Check generated federation interpreters and run their scripts against fixtures in Karmada's own Lua VM (no cluster)
     dir: test/federation-interpreters
     cmds:
+      - bash ../../config/federation/interpreters/build.sh --check
       - go test -count=1 ./... {{.CLI_ARGS}}
 
   generate:

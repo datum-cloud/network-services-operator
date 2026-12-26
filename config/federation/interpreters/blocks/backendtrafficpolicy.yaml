@@ -1,0 +1,26 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: gateway.envoyproxy.io-backendtrafficpolicy
+spec:
+  target:
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: BackendTrafficPolicy
+  customizations:
+    statusAggregation:
+      luaScript: |
+        {{AGGREGATE_LUA}}
+        {{KEYED_AGGREGATE_LUA}}
+        function AggregateStatus(desiredObj, statusItems)
+          if statusItems == nil or #statusItems == 0 then
+            return desiredObj
+          end
+          if desiredObj.status == nil then
+            desiredObj.status = {}
+          end
+          local ancestors = aggregateKeyed(desiredObj, statusItems, "ancestors", "ancestorRef")
+          if #ancestors > 0 then
+            desiredObj.status.ancestors = ancestors
+          end
+          return desiredObj
+        end

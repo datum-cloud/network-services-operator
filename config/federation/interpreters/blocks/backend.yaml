@@ -1,0 +1,27 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: gateway.envoyproxy.io-backend
+spec:
+  target:
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: Backend
+  customizations:
+    statusAggregation:
+      luaScript: |
+        {{AGGREGATE_LUA}}
+        function AggregateStatus(desiredObj, statusItems)
+          if statusItems == nil or #statusItems == 0 then
+            return desiredObj
+          end
+          if desiredObj.status == nil then
+            desiredObj.status = {}
+          end
+          local conditions = aggregateConditions(statusItems, function(s)
+            return s.conditions
+          end, desiredObj.status.conditions)
+          if #conditions > 0 then
+            desiredObj.status.conditions = conditions
+          end
+          return desiredObj
+        end

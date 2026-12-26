@@ -4,15 +4,20 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	ipamv1alpha1 "go.miloapis.com/ipam/pkg/apis/ipam/v1alpha1"
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	"go.miloapis.com/locations/pkg/locationidentity"
 
@@ -84,7 +89,7 @@ func TestAKeptInterfaceWaitsUntilItsLocationResolves(t *testing.T) {
 	require.NoError(t, s.client.Delete(s.ctx, served))
 
 	interfaces := &NetworkInterfaceReconciler{Location: s.reconciler.Location, IPAM: s.ipam, claims: s.reconciler}
-	err := interfaces.reconcileInterface(s.ctx, s.client, client.ObjectKey{Namespace: s.namespace, Name: "kept"})
+	err := interfaces.reconcileInterface(s.ctx, s.client, s.events, client.ObjectKey{Namespace: s.namespace, Name: "kept"})
 
 	var unresolved *locationidentity.LocationUnresolved
 	require.ErrorAs(t, err, &unresolved)
@@ -221,7 +226,7 @@ func TestAClaimThatBindsTheKeptInterfaceFirstKeepsIt(t *testing.T) {
 	s.markNetworkDeleting()
 
 	interfaces := &NetworkInterfaceReconciler{Location: s.reconciler.Location, IPAM: s.ipam, claims: s.reconciler}
-	err := interfaces.reconcileInterface(s.ctx, &bindingClient{Client: s.client, claim: "kept"},
+	err := interfaces.reconcileInterface(s.ctx, &bindingClient{Client: s.client, claim: "kept"}, s.events,
 		client.ObjectKey{Namespace: s.namespace, Name: "kept"})
 	require.True(t, apierrors.IsConflict(err), "the delete names the interface it read: %v", err)
 
@@ -270,4 +275,128 @@ func TestAMarkedNetworkContextEnqueuesItsKeptInterfaces(t *testing.T) {
 	networkContext.Spec.NetworkDeleting = false
 	require.Empty(t, keptInterfacesOnNetworkContext(context.Background(), cl, networkContext),
 		"an unmarked context gives up nothing")
+}
+
+func TestAKeptInterfaceHoldsItsFinalizerUntilItsAllocationIsReleased(t *testing.T) {
+	s := newScenario(t, true, []networkingv1alpha.IPFamily{networkingv1alpha.IPv6Protocol})
+	s.keepInterface()
+
+	allocation := allocationNameFor("kept-f-ipv6")
+	s.ipam.refuseAllocationRelease(allocation, apierrors.NewForbidden(
+		ipamv1alpha1.SchemeGroupVersion.WithResource("ipallocations").GroupResource(),
+		allocation, errors.New("not permitted")))
+
+	kept, err := s.getInterface("kept")
+	require.NoError(t, err)
+	require.NoError(t, s.client.Delete(s.ctx, kept))
+
+	interfaces := &NetworkInterfaceReconciler{Location: s.reconciler.Location, IPAM: s.ipam, claims: s.reconciler}
+	key := client.ObjectKey{Namespace: s.namespace, Name: "kept"}
+	require.Error(t, interfaces.reconcileInterface(s.ctx, s.client, s.events, key), "a refused release is retried")
+	require.Error(t, interfaces.reconcileInterface(s.ctx, s.client, s.events, key),
+		"the release stays pending after its IPClaim is gone")
+
+	_, err = s.getInterface("kept")
+	require.NoError(t, err, "the interface keeps its finalizer while the address is held")
+	require.Contains(t, s.ipam.orphanedAllocations(), allocation)
+	var recorded []string
+	for len(s.events.Events) > 0 {
+		recorded = append(recorded, <-s.events.Events)
+	}
+	require.Contains(t, strings.Join(recorded, "\n"), "AllocationReleaseBlocked")
+	require.Contains(t, strings.Join(recorded, "\n"), allocation, "the event names the held allocation")
+	require.Contains(t, strings.Join(recorded, "\n"), pendingAllocationReleaseAnnotation,
+		"the event names the annotation whose removal lets the deletion finish")
+
+	stuck, err := s.getInterface("kept")
+	require.NoError(t, err)
+	released := apimeta.FindStatusCondition(stuck.Status.Conditions, networkingv1alpha.NetworkInterfaceAddressesReleased)
+	require.NotNil(t, released, "a stuck release outlives its event, so the interface says so too")
+	require.Equal(t, metav1.ConditionFalse, released.Status)
+	require.Equal(t, networkingv1alpha.NetworkInterfaceReasonReleaseBlocked, released.Reason)
+
+	s.ipam.refuseAllocationRelease(allocation, nil)
+	require.NoError(t, interfaces.reconcileInterface(s.ctx, s.client, s.events, key))
+
+	_, err = s.getInterface("kept")
+	require.True(t, apierrors.IsNotFound(err), "the interface goes once its address is back: %v", err)
+	require.Empty(t, s.ipam.orphanedAllocations())
+}
+
+// Each release records its allocation in a list on the holder. A retry that
+// read the holder before another family's entry landed would overwrite that
+// entry, free its own address, and let the finalizer go with the other held.
+func TestARetryFromAStaleReadCannotDropAnotherFamilysPendingRelease(t *testing.T) {
+	s := newScenario(t, true,
+		[]networkingv1alpha.IPFamily{networkingv1alpha.IPv4Protocol, networkingv1alpha.IPv6Protocol})
+	claim := s.createClaim("dual", networkingv1alpha.NetworkInterfaceClaimSpec{
+		InterfaceName: "eth0",
+		IPFamilies: []networkingv1alpha.IPFamily{
+			networkingv1alpha.IPv4Protocol,
+			networkingv1alpha.IPv6Protocol,
+		},
+		ReclaimPolicy: networkingv1alpha.NetworkInterfaceReclaimPolicyRetain,
+	})
+	s.reconcile(claim)
+
+	stale, err := s.getInterface("dual")
+	require.NoError(t, err)
+	fresh, err := s.getInterface("dual")
+	require.NoError(t, err)
+
+	require.NoError(t, setPendingAllocationRelease(s.ctx, s.client, fresh, "v4-allocation", true))
+	err = setPendingAllocationRelease(s.ctx, s.client, stale, "v6-allocation", true)
+	require.Error(t, err, "a write from a stale read must conflict rather than overwrite the list")
+	require.True(t, apierrors.IsConflict(errors.Unwrap(err)), "got %v", err)
+
+	current, err := s.getInterface("dual")
+	require.NoError(t, err)
+	require.Equal(t, []string{"v4-allocation"}, pendingAllocationReleases(current),
+		"the family recorded first is still pending")
+	require.Empty(t, pendingAllocationReleases(stale),
+		"a refused write leaves the in-memory holder as it was read")
+}
+
+// A claim that holds its own pending release reports the block on Ready. A
+// pass that wrote Releasing and then ReleaseBlocked would move the claim's
+// resourceVersion twice, and the claim watch requeues on every write, past the
+// error backoff.
+func TestABlockedClaimReleaseWritesStatusOnlyOnce(t *testing.T) {
+	s := newScenario(t, true, []networkingv1alpha.IPFamily{networkingv1alpha.IPv6Protocol})
+	claim := s.createClaim("gone", networkingv1alpha.NetworkInterfaceClaimSpec{
+		InterfaceName: "eth0",
+		IPFamilies:    []networkingv1alpha.IPFamily{networkingv1alpha.IPv6Protocol},
+	})
+	s.reconcile(claim)
+
+	// With the interface gone, the claim is the holder of the release.
+	iface, err := s.getInterface("gone")
+	require.NoError(t, err)
+	iface.Finalizers = nil
+	require.NoError(t, s.client.Update(s.ctx, iface))
+	require.NoError(t, s.client.Delete(s.ctx, iface))
+
+	allocation := allocationNameFor("gone-f-ipv6")
+	s.ipam.refuseAllocationRelease(allocation, apierrors.NewForbidden(
+		ipamv1alpha1.SchemeGroupVersion.WithResource("ipallocations").GroupResource(),
+		allocation, errors.New("not permitted")))
+
+	require.NoError(t, s.client.Delete(s.ctx, s.getClaim("gone")))
+	key := client.ObjectKeyFromObject(claim)
+	pass := func() string {
+		t.Helper()
+		_, err := s.reconciler.reconcileClaim(s.ctx, s.client, s.events, key)
+		require.Error(t, err, "a refused release is retried")
+		return s.getClaim("gone").ResourceVersion
+	}
+
+	pass()
+	blocked := apimeta.FindStatusCondition(s.getClaim("gone").Status.Conditions, networkingv1alpha.NetworkInterfaceClaimReady)
+	require.NotNil(t, blocked)
+	require.Equal(t, networkingv1alpha.NetworkInterfaceClaimReasonReleaseBlocked, blocked.Reason)
+
+	settled := pass()
+	for range 3 {
+		require.Equal(t, settled, pass(), "a pass that changes nothing writes nothing")
+	}
 }

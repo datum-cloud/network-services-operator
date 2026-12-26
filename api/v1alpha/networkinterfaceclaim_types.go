@@ -72,6 +72,10 @@ const (
 	// its interface released, so it no longer offers one to a workload.
 	NetworkInterfaceClaimReasonReleasing = "Releasing"
 
+	// NetworkInterfaceClaimReasonReleaseBlocked means IPAM keeps refusing to
+	// free an address the claim allocated, so its deletion waits on it.
+	NetworkInterfaceClaimReasonReleaseBlocked = "ReleaseBlocked"
+
 	// NetworkInterfaceClaimReasonProjectNamespaceNotFound means the namespace
 	// addresses are allocated in does not exist in the project's control plane.
 	// The platform provisions it with the project, so its absence says the

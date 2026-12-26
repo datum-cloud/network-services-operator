@@ -55,6 +55,7 @@ import (
 	"go.datum.net/network-services-operator/internal/config"
 	"go.datum.net/network-services-operator/internal/configwatch"
 	"go.datum.net/network-services-operator/internal/controller"
+	gatewaystatus "go.datum.net/network-services-operator/internal/gatewayapi/status"
 	networkingwebhook "go.datum.net/network-services-operator/internal/webhook"
 	networkinggatewayv1webhooks "go.datum.net/network-services-operator/internal/webhook/v1"
 	networkingv1alphawebhooks "go.datum.net/network-services-operator/internal/webhook/v1alpha"
@@ -434,6 +435,7 @@ func NewCommand(build BuildInfo) *cobra.Command {
 			}
 			registeredControllers, err := setupControllers(mgr, serverConfig, controllerDeps{
 				downstreamCluster:        downstreamCluster,
+				federationStatus:         gatewaystatus.NewSilentMemberResolver(downstreamCluster.GetClient()),
 				federationManager:        federationControllerMgr,
 				singletonManager:         singletonControllerMgr,
 				irohDownstream:           irohDownstream,
@@ -640,6 +642,7 @@ func setupWebhooks(mgr mcmanager.Manager, serverConfig config.NetworkServicesOpe
 // against. Fields are only populated for the sets that need them.
 type controllerDeps struct {
 	downstreamCluster        cluster.Cluster
+	federationStatus         *gatewaystatus.SilentMemberResolver
 	federationManager        manager.Manager
 	singletonManager         manager.Manager
 	irohDownstream           cluster.Cluster
@@ -889,6 +892,7 @@ func controllerRegistrations(
 			return (&controller.GatewayReconciler{
 				Config:                   serverConfig,
 				DownstreamCluster:        deps.downstreamCluster,
+				FederationStatus:         deps.federationStatus,
 				CertificateServiceReader: deps.certificateServiceReader,
 				CertificateServiceRoots:  deps.certificateServiceRoots,
 				WildcardEntitlements:     deps.wildcardEntitlements,
@@ -910,6 +914,7 @@ func controllerRegistrations(
 				Config:            serverConfig,
 				DownstreamCluster: deps.downstreamCluster,
 				IPAM:              deps.ipamClients,
+				FederationStatus:  deps.federationStatus,
 			}).SetupWithManager(mgr)
 		}},
 		{"trafficprotectionpolicy", !serverConfig.Gateway.Coraza.Disabled, func() error {

@@ -56,6 +56,7 @@ import (
 	"go.datum.net/network-services-operator/internal/config"
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 	"go.datum.net/network-services-operator/internal/galactic/identifier"
+	gatewaystatus "go.datum.net/network-services-operator/internal/gatewayapi/status"
 	"go.datum.net/network-services-operator/internal/util/addressrange"
 	gatewayutil "go.datum.net/network-services-operator/internal/util/gateway"
 	"go.datum.net/network-services-operator/internal/util/resourcename"
@@ -125,6 +126,7 @@ type GatewayReconciler struct {
 	// WildcardEntitlements decides whether a project may hold wildcard
 	// hostnames. Nil denies every project.
 	WildcardEntitlements WildcardEntitlementChecker
+	FederationStatus     *gatewaystatus.SilentMemberResolver
 
 	certificateServiceFailures  sync.Map
 	certificateServiceStates    sync.Map
@@ -446,6 +448,16 @@ func (r *GatewayReconciler) ensureDownstreamGateway(
 	// With no hostname left for Datum DNS, this removes the condition an earlier
 	// state left.
 	result = result.Merge(r.reconcileDNSStatus(upstreamClient, upstreamGateway, hostnameStatuses))
+
+	if r.FederationStatus != nil {
+		condition := apimeta.FindStatusCondition(downstreamGateway.Status.Conditions, string(gatewayv1.GatewayConditionProgrammed))
+		recheck, err := r.FederationStatus.ResolveCondition(ctx, condition)
+		if err != nil {
+			result.Err = errors.Join(result.Err, err)
+		} else {
+			result.RequeueAfter = earliestRequeue(result.RequeueAfter, recheck)
+		}
+	}
 
 	gatewayStatusResult := r.reconcileGatewayStatus(
 		upstreamClusterName,
@@ -2724,6 +2736,14 @@ func (r *GatewayReconciler) programDownstreamHTTPRoute(
 
 		if downstreamParentStatus != nil {
 			if c := apimeta.FindStatusCondition(downstreamParentStatus.Conditions, string(gatewayv1.RouteConditionAccepted)); c != nil {
+				if r.FederationStatus != nil {
+					recheck, err := r.FederationStatus.ResolveCondition(ctx, c)
+					if err != nil {
+						result.Err = errors.Join(result.Err, err)
+					} else {
+						result.RequeueAfter = earliestRequeue(result.RequeueAfter, recheck)
+					}
+				}
 				message := "Route has not been accepted"
 				if c.Status == metav1.ConditionTrue {
 					message = "Route is accepted"

@@ -44,9 +44,13 @@ A cluster that joins does not take that readiness away. A condition that was
 already `True` stays `True` while at least as many clusters report it `True` as
 before, and its message names the clusters that have yet to report, for example
 `Programmed on 3 of 4 clusters, waiting on edge-d`. If a cluster that used to
-report goes silent the count drops, and the condition reads `Unknown`. A
-resource created while a placed cluster is silent has no earlier `True` to keep,
-so it waits for that cluster. Label a cluster only once it can report.
+report goes silent the count drops, and the condition reads `Unknown`.
+The operator compares those summaries across all hub Gateways. A member that
+reports for another Gateway is slow for this one, so its objects keep waiting.
+A member that reports for no Gateway becomes silent after three minutes. The
+operator then returns `True` when every reporting member accepts or programs the
+object, and names the silent member in the message. Reported failures still win.
+The `NSOFederationMemberSilent` alert names the silent member.
 
 The set of placed clusters is the
 set the propagation policy selects with `infra.datum.net/gateways=enabled`, so

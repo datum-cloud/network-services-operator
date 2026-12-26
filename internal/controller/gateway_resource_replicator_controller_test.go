@@ -176,7 +176,7 @@ func TestReplicatorMirrorsResource(t *testing.T) {
 		return
 	}
 
-	err = reconciler.syncUpstreamStatus(ctx, resourceCfg, upstreamClient, &upstreamForStatus, downstreamMeta, downstreamStrategy)
+	err = reconciler.syncUpstreamStatus(ctx, resourceCfg, upstreamClient, &upstreamForStatus, downstreamMeta, downstreamStrategy, nil)
 	if !assert.NoError(t, err, "sync upstream status") {
 		return
 	}

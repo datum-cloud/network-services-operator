@@ -118,7 +118,6 @@ func TestCellIntentWithdrawsAddressRemovedFromSpecWhilePrerequisiteIsStale(t *te
 func TestCellIntentFirstPublishWaitsForCurrentPrerequisite(t *testing.T) {
 	f := newServingFixture(t)
 	for _, intent := range f.intents(t) {
-		intent := intent
 		require.NoError(t, f.hub.Delete(f.ctx, &intent))
 	}
 	require.Empty(t, f.intents(t))

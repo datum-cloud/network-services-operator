@@ -58,11 +58,6 @@ func (r *NetworkLoadBalancerCellIntentReconciler) Reconcile(ctx context.Context,
 	return r.reconcileParentIntents(ctx, string(req.ClusterName), nlbAuthoritativeClient(cl.GetClient(), cl.GetAPIReader()), req.NamespacedName)
 }
 
-func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, project, hubNamespace string, route *networkingv1alpha.NetworkLoadBalancerRoute) ([]networkingv1alpha.NetworkLoadBalancerCellIntent, error) {
-	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, project, hubNamespace, route)
-	return desired, err
-}
-
 // buildNetworkLoadBalancerCellIntentSet also returns held intents: ones whose
 // Allocated or Network Ready condition is from an older generation. They are
 // published only if already serving.

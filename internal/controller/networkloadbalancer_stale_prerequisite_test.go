@@ -26,8 +26,6 @@ type stalePrerequisiteFixture struct {
 	network    *networkingv1alpha.Network
 }
 
-// newServingFixture publishes one serving intent for a load balancer at
-// generation 5 and returns the fixture with that intent already on the hub.
 func newServingFixture(t *testing.T) *stalePrerequisiteFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -81,8 +79,6 @@ func TestCellIntentKeepsServingIntentWhenLoadBalancerEditOutrunsAllocation(t *te
 	f := newServingFixture(t)
 	before := f.intents(t)
 
-	// A spec edit bumps the generation. The load balancer controller has not
-	// yet re-confirmed Allocated, so it still reports the previous generation.
 	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
 	f.parent.Generation = 6
 	require.NoError(t, f.project.Update(f.ctx, f.parent))
@@ -147,4 +143,60 @@ func TestCellIntentWithdrawsWhenNetworkIsCurrentlyNotReady(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, got[0].Spec.State)
 	require.Empty(t, got[0].Spec.Backends)
+}
+
+func TestCellIntentWithdrawsHeldIntentThatConflictsWithCurrentOne(t *testing.T) {
+	f := newServingFixture(t)
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	f.parent.Generation = 6
+	require.NoError(t, f.project.Update(f.ctx, f.parent))
+	f.parent.Status.Endpoints = append(f.parent.Status.Endpoints, allocatedCellIntentEndpoint("2001:db8::2", 6))
+	require.NoError(t, f.project.Status().Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got := f.intents(t)
+	require.Len(t, got, 2)
+	for _, intent := range got {
+		require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, intent.Spec.State)
+		require.Empty(t, intent.Spec.Backends)
+	}
+}
+
+func TestCellIntentWithdrawsHeldIntentWhenNetworkRefChanges(t *testing.T) {
+	f := newServingFixture(t)
+	other := readyIntentNetwork()
+	other.Name = "other"
+	require.NoError(t, f.project.Create(f.ctx, other))
+	var member networkingv1alpha.NetworkInterface
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKey{Namespace: "test", Name: "member"}, &member))
+	member.Spec.Network.Name = "other"
+	require.NoError(t, f.project.Update(f.ctx, &member))
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	f.parent.Generation = 6
+	f.parent.Spec.NetworkRef.Name = "other"
+	require.NoError(t, f.project.Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got := f.intents(t)
+	require.Len(t, got, 1)
+	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, got[0].Spec.State)
+	require.Empty(t, got[0].Spec.Backends)
+}
+
+func TestCellIntentWithdrawsOldVIPWhenReplacedWhileStale(t *testing.T) {
+	f := newServingFixture(t)
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	f.parent.Generation = 6
+	require.NoError(t, f.project.Update(f.ctx, f.parent))
+	f.parent.Status.Endpoints = []networkingv1alpha.NetworkLoadBalancerEndpointStatus{allocatedCellIntentEndpoint("2001:db8::2", 5)}
+	require.NoError(t, f.project.Status().Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got := f.intents(t)
+	require.Len(t, got, 1)
+	require.Equal(t, "2001:db8::1", got[0].Spec.VIP)
+	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, got[0].Spec.State)
 }

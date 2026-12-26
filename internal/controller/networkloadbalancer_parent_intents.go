@@ -57,7 +57,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 		return ctrl.Result{}, err
 	}
 	var desired []api.NetworkLoadBalancerCellIntent
-	held := map[string]bool{}
+	var held []api.NetworkLoadBalancerCellIntent
 	namespacePending := false
 	if present && parent.DeletionTimestamp.IsZero() {
 		strategy := downstreamclient.NewMappedNamespaceResourceStrategy(project, projectClient, hub)
@@ -86,7 +86,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 						return ctrl.Result{}, err
 					}
 				}
-				wanted, heldNames, err := buildNetworkLoadBalancerCellIntentSet(ctx, projectClient, project, namespace, route)
+				wanted, heldIntents, err := buildNetworkLoadBalancerCellIntentSet(ctx, projectClient, project, namespace, route)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
@@ -95,8 +95,10 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 						desired = append(desired, intent)
 					}
 				}
-				for _, name := range heldNames {
-					held[name] = true
+				for _, intent := range heldIntents {
+					if intent.Spec.Source.ParentUID == string(parent.UID) {
+						held = append(held, intent)
+					}
 				}
 			}
 		}
@@ -150,11 +152,12 @@ func parentPublishedIntents(ctx context.Context, hub client.Client, project stri
 	}), nil
 }
 
-func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired []api.NetworkLoadBalancerCellIntent, held map[string]bool) (bool, error) {
+func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired, held []api.NetworkLoadBalancerCellIntent) (bool, error) {
 	existing, err := parentPublishedIntents(ctx, hub, project, key)
 	if err != nil {
 		return false, err
 	}
+	desired, kept := keepServingHeldIntents(desired, existing, held)
 	wanted := make(map[string]api.NetworkLoadBalancerCellIntent, len(desired))
 	for _, intent := range desired {
 		wanted[intent.Name] = intent
@@ -165,7 +168,7 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 		if intent.Spec.Allocation != nil {
 			continue
 		}
-		if _, keep := wanted[intent.Name]; keep || held[intent.Name] {
+		if _, keep := wanted[intent.Name]; keep || kept[intent.Name] {
 			continue
 		}
 		if intentWithdrawalAcknowledged(intent) {
@@ -199,6 +202,36 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 		}
 	}
 	return pending, nil
+}
+
+// keepServingHeldIntents returns the names of held intents that stay as they
+// are: already serving on the hub, same network and address group. They join
+// the conflict check with desired, so any intent that conflicts is withdrawn.
+func keepServingHeldIntents(desired, existing, held []api.NetworkLoadBalancerCellIntent) ([]api.NetworkLoadBalancerCellIntent, map[string]bool) {
+	var kept []api.NetworkLoadBalancerCellIntent
+	for _, h := range held {
+		i := slices.IndexFunc(existing, func(e api.NetworkLoadBalancerCellIntent) bool { return e.Name == h.Name })
+		if i < 0 || existing[i].Spec.Allocation != nil || !cellIntentRequestsServing(&existing[i]) || !cellIntentRequestsServing(&h) {
+			continue
+		}
+		e, want := existing[i].Spec, h.Spec
+		if e.NetworkName != want.NetworkName || e.VIPFamily != want.VIPFamily || (e.AddressGroup == nil) != (want.AddressGroup == nil) {
+			continue
+		}
+		if e.AddressGroup != nil && (e.AddressGroup.UID != want.AddressGroup.UID || e.AddressGroup.Revision != want.AddressGroup.Revision) {
+			continue
+		}
+		kept = append(kept, existing[i])
+	}
+	combined := append(slices.Clone(desired), kept...)
+	withdrawConflictingCellIntents(combined)
+	keep := map[string]bool{}
+	for _, k := range combined[len(desired):] {
+		if cellIntentRequestsServing(&k) {
+			keep[k.Name] = true
+		}
+	}
+	return combined[:len(desired)], keep
 }
 
 func acknowledgeRetiredAllocations(ctx context.Context, cl client.Client, parent *api.NetworkLoadBalancer, intents []api.NetworkLoadBalancerCellIntent) error {

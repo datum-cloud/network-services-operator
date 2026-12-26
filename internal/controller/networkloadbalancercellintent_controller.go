@@ -63,15 +63,11 @@ func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, 
 	return desired, err
 }
 
-// buildNetworkLoadBalancerCellIntentSet returns the intents the route wants
-// published and the names of intents it cannot judge yet. An intent is held
-// when the only thing keeping it out of the desired set is a prerequisite
-// (the address's Allocated condition or the Network's Ready condition) that
-// was last observed at an older generation. A first publish waits for the
-// prerequisite, but an intent already on the hub must not be withdrawn
-// because a controller has not yet caught up with an edit.
-func buildNetworkLoadBalancerCellIntentSet(ctx context.Context, cl client.Client, project, hubNamespace string, route *networkingv1alpha.NetworkLoadBalancerRoute) ([]networkingv1alpha.NetworkLoadBalancerCellIntent, []string, error) {
-	var held []string
+// buildNetworkLoadBalancerCellIntentSet also returns held intents: ones whose
+// Allocated or Network Ready condition is from an older generation. They are
+// published only if already serving.
+func buildNetworkLoadBalancerCellIntentSet(ctx context.Context, cl client.Client, project, hubNamespace string, route *networkingv1alpha.NetworkLoadBalancerRoute) ([]networkingv1alpha.NetworkLoadBalancerCellIntent, []networkingv1alpha.NetworkLoadBalancerCellIntent, error) {
+	var held []networkingv1alpha.NetworkLoadBalancerCellIntent
 	var peers networkingv1alpha.NetworkLoadBalancerRouteList
 	if err := cl.List(ctx, &peers, client.InNamespace(route.Namespace)); err != nil {
 		return nil, nil, fmt.Errorf("list route owners: %w", err)
@@ -232,7 +228,7 @@ func buildNetworkLoadBalancerCellIntentSet(ctx context.Context, cl client.Client
 					}
 					intent.Name = networkLoadBalancerCellIntentName(intent.Spec)
 					if addressStale {
-						held = append(held, intent.Name)
+						held = append(held, intent)
 						continue
 					}
 					desired = append(desired, intent)

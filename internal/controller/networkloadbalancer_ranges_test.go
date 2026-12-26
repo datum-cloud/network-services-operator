@@ -334,7 +334,7 @@ func TestNLBRangePublishesOneIntentWithCompleteInventory(t *testing.T) {
 	service := testRouteNetworkService()
 	service.Spec.Ports = []api.NetworkServicePort{{Name: "http", Protocol: api.NetworkServiceProtocolUDP, PortRange: &api.PortRange{Start: 9000, End: 11000}}, {Name: "health", Port: 8080}}
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).WithObjects(route, parent, readyIntentNetwork(), service, testRouteMember("member", true, "fd00::1/128")).Build()
-	intents, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	intents, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, intents, 1)
 	require.Equal(t, api.NetworkLoadBalancerCellIntentValidateAllocation, intents[0].Spec.State)
@@ -344,7 +344,7 @@ func TestNLBRangePublishesOneIntentWithCompleteInventory(t *testing.T) {
 	require.Empty(t, validateAddressGroup(&intents[0]))
 	parent.Status.Endpoints[0].Addresses[0].ClaimRef.UID = ""
 	require.NoError(t, cl.Update(ctx, parent))
-	intents, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	intents, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, intents)
 }

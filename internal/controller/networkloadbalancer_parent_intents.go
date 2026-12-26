@@ -57,6 +57,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 		return ctrl.Result{}, err
 	}
 	var desired []api.NetworkLoadBalancerCellIntent
+	var held []api.NetworkLoadBalancerCellIntent
 	namespacePending := false
 	if present && parent.DeletionTimestamp.IsZero() {
 		strategy := downstreamclient.NewMappedNamespaceResourceStrategy(project, projectClient, hub)
@@ -85,13 +86,18 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 						return ctrl.Result{}, err
 					}
 				}
-				wanted, err := buildNetworkLoadBalancerCellIntents(ctx, projectClient, project, namespace, route)
+				wanted, heldIntents, err := buildNetworkLoadBalancerCellIntentSet(ctx, projectClient, project, namespace, route)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
 				for _, intent := range wanted {
 					if intent.Spec.Source.ParentUID == string(parent.UID) {
 						desired = append(desired, intent)
+					}
+				}
+				for _, intent := range heldIntents {
+					if intent.Spec.Source.ParentUID == string(parent.UID) {
+						held = append(held, intent)
 					}
 				}
 			}
@@ -104,7 +110,7 @@ func (r *NetworkLoadBalancerCellIntentReconciler) reconcileParentIntents(ctx con
 			return ctrl.Result{}, err
 		}
 	}
-	pending, err := reconcileParentHubIntents(ctx, hub, project, key, desired)
+	pending, err := reconcileParentHubIntents(ctx, hub, project, key, desired, held)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -146,11 +152,12 @@ func parentPublishedIntents(ctx context.Context, hub client.Client, project stri
 	}), nil
 }
 
-func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired []api.NetworkLoadBalancerCellIntent) (bool, error) {
+func reconcileParentHubIntents(ctx context.Context, hub client.Client, project string, key client.ObjectKey, desired, held []api.NetworkLoadBalancerCellIntent) (bool, error) {
 	existing, err := parentPublishedIntents(ctx, hub, project, key)
 	if err != nil {
 		return false, err
 	}
+	desired = keepServingHeldIntents(desired, existing, held)
 	wanted := make(map[string]api.NetworkLoadBalancerCellIntent, len(desired))
 	for _, intent := range desired {
 		wanted[intent.Name] = intent
@@ -195,6 +202,32 @@ func reconcileParentHubIntents(ctx context.Context, hub client.Client, project s
 		}
 	}
 	return pending, nil
+}
+
+// keepServingHeldIntents republishes held intents that are already serving on
+// the hub with the same network and address group. The published spec stays,
+// but the backends are the current ones. Kept intents join the conflict check
+// with desired, so an overlapping pair is withdrawn together.
+func keepServingHeldIntents(desired, existing, held []api.NetworkLoadBalancerCellIntent) []api.NetworkLoadBalancerCellIntent {
+	combined := slices.Clone(desired)
+	for _, h := range held {
+		i := slices.IndexFunc(existing, func(e api.NetworkLoadBalancerCellIntent) bool { return e.Name == h.Name })
+		if i < 0 || existing[i].Spec.Allocation != nil || !cellIntentRequestsServing(&existing[i]) || !cellIntentRequestsServing(&h) {
+			continue
+		}
+		e, want := existing[i].Spec, h.Spec
+		if e.NetworkName != want.NetworkName || e.VIPFamily != want.VIPFamily || (e.AddressGroup == nil) != (want.AddressGroup == nil) {
+			continue
+		}
+		if e.AddressGroup != nil && (e.AddressGroup.UID != want.AddressGroup.UID || e.AddressGroup.Revision != want.AddressGroup.Revision) {
+			continue
+		}
+		h.Spec = *e.DeepCopy()
+		h.Spec.Backends = slices.Clone(want.Backends)
+		combined = append(combined, h)
+	}
+	withdrawConflictingCellIntents(combined)
+	return combined
 }
 
 func acknowledgeRetiredAllocations(ctx context.Context, cl client.Client, parent *api.NetworkLoadBalancer, intents []api.NetworkLoadBalancerCellIntent) error {

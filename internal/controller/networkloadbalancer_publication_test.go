@@ -267,7 +267,7 @@ func TestNLBPublicationParentFinalizerProtectsPausedSibling(t *testing.T) {
 	blocking := &pausedIntentClient{Client: hub, beforeCreate: func() { close(paused); <-resume }}
 	siblingKey := client.ObjectKey{Namespace: key.Namespace, Name: "sibling"}
 	go func() {
-		_, err := reconcileParentHubIntents(ctx, blocking, testProject, siblingKey, []api.NetworkLoadBalancerCellIntent{*sibling})
+		_, err := reconcileParentHubIntents(ctx, blocking, testProject, siblingKey, []api.NetworkLoadBalancerCellIntent{*sibling}, nil)
 		finished <- err
 	}()
 	select {

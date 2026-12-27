@@ -5,11 +5,12 @@ package v1alpha
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 const (
-	NetworkLoadBalancerAllocated    = "Allocated"
-	NetworkLoadBalancerProgrammed   = "Programmed"
-	NetworkLoadBalancerReady        = "Ready"
-	NetworkLoadBalancerAnnounced    = "Announced"
-	NetworkLoadBalancerDNSPublished = "DNSPublished"
+	NetworkLoadBalancerAllocated     = "Allocated"
+	NetworkLoadBalancerProgrammed    = "Programmed"
+	NetworkLoadBalancerReady         = "Ready"
+	NetworkLoadBalancerAnnounced     = "Announced"
+	NetworkLoadBalancerDNSPublished  = "DNSPublished"
+	NetworkLoadBalancerConfigApplied = "ConfigApplied"
 )
 
 // NetworkLoadBalancerLocationSource selects locations by name or follows all

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -219,6 +220,50 @@ func TestCellIntentRefreshesBackendsOfHeldIntent(t *testing.T) {
 	require.Equal(t, "source-replacement", got[0].Spec.Backends[0].SourceUID)
 }
 
+func (f *stalePrerequisiteFixture) configApplied(t *testing.T) *metav1.Condition {
+	t.Helper()
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	return apimeta.FindStatusCondition(f.parent.Status.Conditions, networkingv1alpha.NetworkLoadBalancerConfigApplied)
+}
+
+func TestConfigAppliedReportsHeldAddressConfirmation(t *testing.T) {
+	f := newServingFixture(t)
+	require.Nil(t, f.configApplied(t))
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.parent), f.parent))
+	f.parent.Generation = 6
+	require.NoError(t, f.project.Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got := f.configApplied(t)
+	require.NotNil(t, got)
+	require.Equal(t, metav1.ConditionFalse, got.Status)
+	require.Equal(t, "AwaitingAddressAllocation", got.Reason)
+	require.Equal(t, int64(6), got.ObservedGeneration)
+
+	f.parent.Status.Endpoints = []networkingv1alpha.NetworkLoadBalancerEndpointStatus{allocatedCellIntentEndpoint("2001:db8::1", 6)}
+	require.NoError(t, f.project.Status().Update(f.ctx, f.parent))
+	f.reconcile(t)
+
+	got = f.configApplied(t)
+	require.NotNil(t, got)
+	require.Equal(t, metav1.ConditionTrue, got.Status)
+}
+
+func TestConfigAppliedReportsHeldNetworkReady(t *testing.T) {
+	f := newServingFixture(t)
+
+	require.NoError(t, f.project.Get(f.ctx, client.ObjectKeyFromObject(f.network), f.network))
+	f.network.Generation = 2
+	require.NoError(t, f.project.Update(f.ctx, f.network))
+	f.reconcile(t)
+
+	got := f.configApplied(t)
+	require.NotNil(t, got)
+	require.Equal(t, metav1.ConditionFalse, got.Status)
+	require.Equal(t, "AwaitingNetworkReady", got.Reason)
+}
+
 func TestKeepServingHeldIntentsRequiresSameAddressGroup(t *testing.T) {
 	intent := func(uid, revision string) networkingv1alpha.NetworkLoadBalancerCellIntent {
 		return networkingv1alpha.NetworkLoadBalancerCellIntent{
@@ -232,7 +277,7 @@ func TestKeepServingHeldIntentsRequiresSameAddressGroup(t *testing.T) {
 	}
 	existing := []networkingv1alpha.NetworkLoadBalancerCellIntent{intent("group-1", "rev-1")}
 
-	kept := keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{intent("group-1", "rev-1")})
+	kept, _ := keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{intent("group-1", "rev-1")})
 	require.Len(t, kept, 1, "same group and revision is kept")
 
 	for name, held := range map[string]networkingv1alpha.NetworkLoadBalancerCellIntent{
@@ -240,7 +285,9 @@ func TestKeepServingHeldIntentsRequiresSameAddressGroup(t *testing.T) {
 		"group replaced":   intent("group-2", "rev-1"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Empty(t, keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{held}))
+			got, count := keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{held})
+			require.Empty(t, got)
+			require.Zero(t, count)
 		})
 	}
 }

@@ -35,9 +35,9 @@ if [ ! -x "$target" ]; then
         asset="cert-manager/cmctl/releases/download/$version/cmctl_linux_amd64"
         digest=690f38f71bb5540ea98bc6a33e1ab0caad246a3c2b932a84d4671369b6736fe4
         ;;
-      sigs.k8s.io/kustomize/kustomize/v5@v5.5.0)
+      sigs.k8s.io/kustomize/kustomize/v5@v5.8.3)
         asset="kubernetes-sigs/kustomize/releases/download/kustomize/$version/kustomize_${version}_linux_amd64.tar.gz"
-        digest=6703a3a70a0c47cf0b37694030b54f1175a9dfeb17b3818b623ed58b9dbc2a77
+        digest=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
         ;;
       sigs.k8s.io/kind@v0.33.0)
         asset="kubernetes-sigs/kind/releases/download/$version/kind-linux-amd64"

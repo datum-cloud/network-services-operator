@@ -5,6 +5,14 @@ namespace: billing-system
 resources:
   - namespace.yaml
 
+patches:
+  - target:
+      kind: ServiceAccount|ConfigMap|Service|DaemonSet
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: billing-system
+
 helmCharts:
   - name: vector
     namespace: billing-system

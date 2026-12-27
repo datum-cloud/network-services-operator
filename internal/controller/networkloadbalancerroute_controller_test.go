@@ -317,6 +317,28 @@ func TestNetworkLoadBalancerRouteRejectsBackendSocketReuseAcrossNLBs(t *testing.
 		apimeta.FindStatusCondition(got.Status.Parents[0].Conditions, networkingv1alpha.NetworkLoadBalancerRouteResolvedRefs).Reason)
 }
 
+func TestNetworkLoadBalancerRouteHeldParentKeepsOwningSocket(t *testing.T) {
+	ctx := context.Background()
+	older := testLoadBalancerRoute("older", time.Unix(10, 0))
+	newer := testLoadBalancerRoute("newer", time.Unix(20, 0))
+	newer.Spec.ParentRefs[0].Name = "edge-2"
+	firstParent := testRouteLoadBalancer()
+	// An edit moved the parent on while its address confirmation is still at
+	// the previous generation, so its intent is held and keeps serving.
+	firstParent.Generation = 2
+	firstParent.Status.Endpoints[0].Addresses[0].Conditions[0].ObservedGeneration = 1
+	secondParent := testRouteLoadBalancer()
+	secondParent.Name = "edge-2"
+	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
+		WithObjects(older, newer, firstParent, secondParent, testRouteNetworkService(), testRouteMember("member", true, "fd00::1/128")).
+		WithStatusSubresource(older, newer).Build()
+	require.NoError(t, (&NetworkLoadBalancerRouteReconciler{}).reconcileRoute(ctx, cl, client.ObjectKeyFromObject(newer)))
+	var got networkingv1alpha.NetworkLoadBalancerRoute
+	require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(newer), &got))
+	require.Equal(t, nlbRouteReasonBackendClaimConflict,
+		apimeta.FindStatusCondition(got.Status.Parents[0].Conditions, networkingv1alpha.NetworkLoadBalancerRouteResolvedRefs).Reason)
+}
+
 func TestNetworkLoadBalancerRouteUnallocatedParentDoesNotClaimSocket(t *testing.T) {
 	ctx := context.Background()
 	older := testLoadBalancerRoute("older", time.Unix(10, 0))

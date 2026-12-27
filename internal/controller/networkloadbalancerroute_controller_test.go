@@ -323,8 +323,6 @@ func TestNetworkLoadBalancerRouteHeldParentKeepsOwningSocket(t *testing.T) {
 	newer := testLoadBalancerRoute("newer", time.Unix(20, 0))
 	newer.Spec.ParentRefs[0].Name = "edge-2"
 	firstParent := testRouteLoadBalancer()
-	// An edit moved the parent on while its address confirmation is still at
-	// the previous generation, so its intent is held and keeps serving.
 	firstParent.Generation = 2
 	firstParent.Status.Endpoints[0].Addresses[0].Conditions[0].ObservedGeneration = 1
 	secondParent := testRouteLoadBalancer()

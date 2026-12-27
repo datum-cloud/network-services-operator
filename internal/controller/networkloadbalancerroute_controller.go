@@ -473,10 +473,6 @@ func (c *backendClaimCache) claimedEndpoints(ctx context.Context, cl client.Clie
 	return endpoints, nil
 }
 
-// listenerHasAllocatedVIP reports whether the listener has an allocated address
-// at location. With allowStale, a confirmation from an older generation still
-// counts: a peer whose intent is held through an edit keeps serving its
-// backend sockets, so it keeps owning them until the confirmation is withdrawn.
 func listenerHasAllocatedVIP(parent *networkingv1alpha.NetworkLoadBalancer, listener *networkingv1alpha.NetworkLoadBalancerListener, location string, allowStale bool) bool {
 	for _, endpoint := range parent.Status.Endpoints {
 		if endpoint.Location != location || !slices.Contains(listener.AddressRefs, endpoint.RequestName) {

@@ -218,3 +218,29 @@ func TestCellIntentRefreshesBackendsOfHeldIntent(t *testing.T) {
 	require.Len(t, got[0].Spec.Backends, 1)
 	require.Equal(t, "source-replacement", got[0].Spec.Backends[0].SourceUID)
 }
+
+func TestKeepServingHeldIntentsRequiresSameAddressGroup(t *testing.T) {
+	intent := func(uid, revision string) networkingv1alpha.NetworkLoadBalancerCellIntent {
+		return networkingv1alpha.NetworkLoadBalancerCellIntent{
+			ObjectMeta: metav1.ObjectMeta{Name: "intent"},
+			Spec: networkingv1alpha.NetworkLoadBalancerCellIntentSpec{
+				State:        networkingv1alpha.NetworkLoadBalancerCellIntentValidateAllocation,
+				NetworkName:  "default",
+				AddressGroup: &networkingv1alpha.NetworkLoadBalancerCellIntentAddressGroup{UID: uid, Revision: revision},
+			},
+		}
+	}
+	existing := []networkingv1alpha.NetworkLoadBalancerCellIntent{intent("group-1", "rev-1")}
+
+	kept := keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{intent("group-1", "rev-1")})
+	require.Len(t, kept, 1, "same group and revision is kept")
+
+	for name, held := range map[string]networkingv1alpha.NetworkLoadBalancerCellIntent{
+		"revision changed": intent("group-1", "rev-2"),
+		"group replaced":   intent("group-2", "rev-1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Empty(t, keepServingHeldIntents(nil, existing, []networkingv1alpha.NetworkLoadBalancerCellIntent{held}))
+		})
+	}
+}

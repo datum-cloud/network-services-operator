@@ -35,13 +35,6 @@
       "enabled": false
     },
     {
-      "description": "Helm 4 breaks e2e shard 1 (the billing usage collector is not rendered); stay on 3.x until datum-cloud/network-services-operator#994 is fixed",
-      "matchDepNames": [
-        "helm"
-      ],
-      "allowedVersions": "<4.0.0"
-    },
-    {
       "description": "The e2e environment runs the Envoy Gateway version production runs, pinned in the Taskfile, the downstream kustomizations and the Taskfile's chart directory name. Move all of them in one pull request, so a chart bump never lands without the pin that the e2e tasks read. The upstream-cluster chart in config/tools/envoy-gateway keeps its own pull request.",
       "matchDepNames": ["gateway-helm"],
       "matchFileNames": [

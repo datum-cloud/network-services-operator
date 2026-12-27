@@ -278,8 +278,11 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               conditions:
-                description: Conditions include Allocated, Programmed, and Ready with
-                  observedGeneration.
+                description: |-
+                  Conditions include Allocated, Programmed, Ready, and ConfigApplied with
+                  observedGeneration. ConfigApplied is False while the load balancer keeps
+                  serving its previous configuration until address allocation or the Network
+                  confirms the current generation.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

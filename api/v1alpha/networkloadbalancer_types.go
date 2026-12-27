@@ -215,7 +215,10 @@ type NetworkLoadBalancerAddressRequestStatus struct {
 // NetworkLoadBalancerStatus distinguishes address allocation from programming
 // and announcement. Allocated IPs remain here during backend failures.
 type NetworkLoadBalancerStatus struct {
-	// Conditions include Allocated, Programmed, and Ready with observedGeneration.
+	// Conditions include Allocated, Programmed, Ready, and ConfigApplied with
+	// observedGeneration. ConfigApplied is False while the load balancer keeps
+	// serving its previous configuration until address allocation or the Network
+	// confirms the current generation.
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

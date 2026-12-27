@@ -264,3 +264,24 @@ func TestNLBDataPlaneEnqueuesEachRouteParentOnce(t *testing.T) {
 	require.Equal(t, "api", requests[1].Name)
 	require.Equal(t, "default", requests[0].Namespace)
 }
+
+func TestNLBListenerStatusCountsHeldIntentWhileConfigNotApplied(t *testing.T) {
+	lb, intent := dataPlaneFixture()
+	lb.Spec.Listeners = []networkingv1alpha.NetworkLoadBalancerListener{{Name: "tcp", AddressRefs: []string{"public"}}}
+	intent.Spec.Source.ListenerName = "tcp"
+	intent.Spec.Source.ParentGeneration = 2
+	reportIntent(&intent, metav1.ConditionTrue, metav1.ConditionTrue)
+	intents := []networkingv1alpha.NetworkLoadBalancerCellIntent{intent}
+	endpoint := &lb.Status.Endpoints[0]
+
+	listeners := listenerDataPlane(lb, endpoint, intents)
+	require.Len(t, listeners, 1)
+	require.False(t, apimeta.IsStatusConditionTrue(listeners[0].Conditions, networkingv1alpha.NetworkLoadBalancerProgrammed))
+
+	lb.Status.Conditions = append(lb.Status.Conditions, metav1.Condition{
+		Type: networkingv1alpha.NetworkLoadBalancerConfigApplied, Status: metav1.ConditionFalse,
+		Reason: "AwaitingAddressAllocation", ObservedGeneration: 3, LastTransitionTime: metav1.Now(),
+	})
+	listeners = listenerDataPlane(lb, endpoint, intents)
+	require.True(t, apimeta.IsStatusConditionTrue(listeners[0].Conditions, networkingv1alpha.NetworkLoadBalancerProgrammed))
+}

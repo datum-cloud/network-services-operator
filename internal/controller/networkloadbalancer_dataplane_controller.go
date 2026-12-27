@@ -373,6 +373,8 @@ func anyIntentCondition(intents []*networkingv1alpha.NetworkLoadBalancerCellInte
 
 func listenerDataPlane(lb *networkingv1alpha.NetworkLoadBalancer, endpoint *networkingv1alpha.NetworkLoadBalancerEndpointStatus, intents []networkingv1alpha.NetworkLoadBalancerCellIntent) []networkingv1alpha.NetworkLoadBalancerListenerStatus {
 	var statuses []networkingv1alpha.NetworkLoadBalancerListenerStatus
+	applied := apimeta.FindStatusCondition(lb.Status.Conditions, networkingv1alpha.NetworkLoadBalancerConfigApplied)
+	configHeld := applied != nil && applied.Status == metav1.ConditionFalse
 	for _, listener := range lb.Spec.Listeners {
 		if !slices.Contains(listener.AddressRefs, endpoint.RequestName) {
 			continue
@@ -381,7 +383,7 @@ func listenerDataPlane(lb *networkingv1alpha.NetworkLoadBalancer, endpoint *netw
 		var selected []*networkingv1alpha.NetworkLoadBalancerCellIntent
 		for i := range intents {
 			intent := &intents[i]
-			if intent.Spec.Source.ListenerName == listener.Name && intent.Spec.Source.ParentGeneration == lb.Generation && intent.Spec.Source.AddressRequest == endpoint.RequestName && intent.Spec.Location == endpoint.Location && cellIntentRequestsServing(intent) {
+			if intent.Spec.Source.ListenerName == listener.Name && (configHeld || intent.Spec.Source.ParentGeneration == lb.Generation) && intent.Spec.Source.AddressRequest == endpoint.RequestName && intent.Spec.Location == endpoint.Location && cellIntentRequestsServing(intent) {
 				selected = append(selected, intent)
 			}
 		}

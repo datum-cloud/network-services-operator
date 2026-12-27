@@ -691,8 +691,8 @@ github.com/zonedb/zonedb v1.0.3544 h1:u5a3xOaI338FclecJ/H6J7fiImVEZ/qZomJnVYIlTe
 github.com/zonedb/zonedb v1.0.3544/go.mod h1:h9mfHV/S6lboOkltULrbNY52cd7JZo6MbxIiqKMWPLg=
 go.datum.net/datumctl v0.23.3 h1:W1XoN04HHtndS5Gzbf5pmHh1/oFriuV7BXsCAkUWSX8=
 go.datum.net/datumctl v0.23.3/go.mod h1:5zMWIefl8FXjydzsxF4yQYgghiEnURFLzwa2zJu06HU=
-go.datum.net/galactic v0.11.2 h1:IPTA9MQVlcCrZjGUyzy75By2HabgyeaE6DJZf6KHtFk=
-go.datum.net/galactic v0.11.2/go.mod h1:0XgeWslIMxgA3kcVZMKjWasWRhRpiRHDsV+Xq+9281A=
+go.datum.net/galactic v0.12.0 h1:pQLUHTpPq8GgBC06UVWIp8Wdm9/U6cmYLNxyDtOBgRc=
+go.datum.net/galactic v0.12.0/go.mod h1:hkXa+6IBuHoHIRwNHZR8lCRUDVwfcDi1GZWZiP2RZ+k=
 go.datum.net/resource-metrics v0.0.13 h1:4w5r9Dpfay4b0wCFoPzOXXMZ5GItYBL2gAQ714dBDBs=
 go.datum.net/resource-metrics v0.0.13/go.mod h1:oplbfHFGkPjMj9+QwiNHlyqpkLAG2aP/zNOpY+zBMeE=
 go.etcd.io/bbolt v1.5.0 h1:S7GAl7Fxv12yohbwFfIbQCGDWbQbtDGPET4P/bD4lxU=

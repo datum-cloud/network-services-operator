@@ -30,7 +30,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	go.datum.net/datumctl v0.23.3
-	go.datum.net/galactic v0.11.2
+	go.datum.net/galactic v0.12.0
 	go.datum.net/resource-metrics v0.0.13
 	go.miloapis.com/activity v0.7.4
 	go.miloapis.com/dns v0.16.1

@@ -2,37 +2,31 @@
 #
 # One tenant's broken login policy must not black out the shared gateway.
 #
-# The incident: on the shared datum-downstream-gateway, a tenant OIDC
-# SecurityPolicy that references a missing clientSecret makes Envoy Gateway emit a
-# config-less oauth2 listener filter. Envoy rejects it, and because a listener
-# snapshot is applied atomically, the WHOLE listener set is dropped. An
-# already-running proxy keeps its last-good config and hides the damage; a fresh
-# proxy pod comes up serving nothing — every tenant on that proxy loses traffic.
-# This is Envoy Gateway upstream behaviour (envoyproxy/gateway#6123, open) that
-# appeared in EG v1.8.0; v1.7.x and v1.9.2 fail safe with a per-route 5xx.
+# A SecurityPolicy can name a Secret that does not exist yet. The operator writes
+# the policy to the edge at once, and Envoy Gateway answers 500 on the routes of
+# that policy only. When the Secret comes, the login check starts by itself.
 #
-# This scenario is the EG-upgrade gate. It is GREEN on a fail-safe version and
-# with the NSO guard shipped in #304. It flips RED only if Envoy
-# Gateway runs v1.8.x while envoyproxy/gateway#6123 is still unfixed — do not read "green"
-# as "the upstream bug is fixed". It asserts two independent protections:
+# Three routes share the listener of a healthy neighbour route. Each has a policy
+# with a missing Secret: basic auth, API key and OIDC. The scenario checks:
 #
-#   Arm 1 — the guard keeps the poison off the shared snapshot. NSO holds a
-#   SecurityPolicy back from the shared gateway until its referenced secret is
-#   present downstream, and marks it Accepted=False, reason=PendingSecret. On the
-#   normal tenant path the poison never reaches the proxy.
+#   1. The status of each policy names its missing Secret. Each of the three
+#      routes answers 500, and the neighbour serves.
+#   2. The same holds after the shared proxy restarts and pulls its
+#      configuration cold. A running proxy keeps its last good configuration, so
+#      only a restart shows a listener that Envoy refuses.
+#   3. The Secrets come one by one, and nothing else changes. Each policy is
+#      Accepted and each route asks for a login. Basic auth and API key serve a
+#      good login. The environment has no identity provider, so OIDC stops at the
+#      redirect to it.
 #
-#   Arm 2 — even a fresh proxy pull stays healthy. The poison is hand-delivered
-#   directly onto the shared downstream gateway, bypassing the guard (the same
-#   pattern the cert sub-test uses to reach the edge), then the shared proxy is
-#   restarted so it pulls the config cold. A neighbour tenant's WAF-protected
-#   route keeps serving (benign 200 / attack 403), the bad route fails on its own
-#   (per-route 5xx), the restarted proxy's listeners still carry active filter
-#   chains, and Envoy Gateway logs no "config must be present" listener rejection.
+# This is also the Envoy Gateway upgrade gate. On v1.8.x, a missing OIDC Secret
+# makes Envoy refuse the whole listener (envoyproxy/gateway#6123), and case 2
+# fails. Green does not mean that the upstream bug is fixed.
 #
 # Cluster names are inline (nso-upstream / nso-downstream); chainsaw cannot bind a
-# cluster name. downstreamGatewayClass is both the class created here and the
-# label the edge proxy service is selected by. Runs alone (concurrent: false)
-# because it shares cluster-wide downstream config and restarts the shared proxy.
+# cluster name. downstreamGatewayClass is the label the edge proxy service is
+# selected by. Runs alone (concurrent: false) because it shares cluster-wide
+# downstream config and restarts the shared proxy.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -296,7 +290,7 @@ spec:
               status:
                 phase: Running
 
-    - name: Baseline - the neighbour serves 200 before any poison
+    - name: Baseline - the neighbour serves 200 before any login policy
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -306,26 +300,58 @@ spec:
             - { name: scheme, value: https }
             - { name: expectCode, value: "200" }
 
-    # ---- Arm 1: the guard keeps the poison off the shared snapshot ----
-    # A tenant attaches an OIDC SecurityPolicy to the shared gateway whose
-    # clientSecret Secret is never created (so it is never mirrored downstream).
-    # The guard (#304) must hold it back from the shared gateway and mark it
-    # Accepted=False, reason=PendingSecret — the poison never reaches the proxy on
-    # the normal tenant path, and the neighbour keeps serving.
-    - name: Arm1 - a tenant attaches an OIDC SecurityPolicy with a missing clientSecret
+    # ---- 1: each policy names a missing Secret ----
+    - name: 1 - A tenant puts three login policies with missing Secrets on routes of their own
       try:
         - create:
-            cluster: nso-upstream
+            bindings:
+              - name: login
+                value: basic-auth
+            file: ../_fixtures/login-httproute.yaml
+        - create:
+            bindings:
+              - name: login
+                value: api-key
+            file: ../_fixtures/login-httproute.yaml
+        - create:
+            bindings:
+              - name: login
+                value: oidc
+            file: ../_fixtures/login-httproute.yaml
+        - create:
+            bindings:
+              - name: proxyName
+                value: login-basic-auth
+              - name: secretName
+                value: login-basic-auth
+            file: ../_fixtures/basic-auth-securitypolicy.yaml
+        - create:
             resource:
               apiVersion: gateway.envoyproxy.io/v1alpha1
               kind: SecurityPolicy
               metadata:
-                name: tenant-oidc
+                name: login-api-key
               spec:
                 targetRefs:
                   - group: gateway.networking.k8s.io
-                    kind: Gateway
-                    name: neighbour-gateway
+                    kind: HTTPRoute
+                    name: login-api-key
+                apiKeyAuth:
+                  credentialRefs:
+                    - name: login-api-key
+                  extractFrom:
+                    - params: [api-key]
+        - create:
+            resource:
+              apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: SecurityPolicy
+              metadata:
+                name: login-oidc
+              spec:
+                targetRefs:
+                  - group: gateway.networking.k8s.io
+                    kind: HTTPRoute
+                    name: login-oidc
                 oidc:
                   provider:
                     issuer: https://oidc.example.com
@@ -333,65 +359,63 @@ spec:
                     tokenEndpoint: https://oidc.example.com/token
                   clientID: tenant-oidc-client
                   clientSecret:
-                    name: tenant-oidc-client-secret
-                  redirectURL: https://neighbour.e2e.env.datum.net/oauth2/callback
-                  logoutPath: /logout
-        - description: The guard marks the held policy Accepted=False, reason=PendingSecret.
-          assert:
+                    name: login-oidc
+        - assert:
             timeout: 120s
-            cluster: nso-upstream
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: tenant-oidc
-              status:
-                (ancestors[?conditions[?type == 'Accepted']] | [0]):
-                  (conditions[?type == 'Accepted'] | [0]):
-                    status: "False"
-                    reason: PendingSecret
+            bindings:
+              - name: policyName
+                value: login-basic-auth
+            file: ../_fixtures/securitypolicy-missing-secret.yaml
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: policyName
+                value: login-api-key
+            file: ../_fixtures/securitypolicy-missing-secret.yaml
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: policyName
+                value: login-oidc
+            file: ../_fixtures/securitypolicy-missing-secret.yaml
       catch:
         - script:
             cluster: nso-upstream
             content: |
-              kubectl -n $NAMESPACE get securitypolicy tenant-oidc -o yaml
+              kubectl -n $NAMESPACE get httproute,securitypolicy -o yaml
               kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=120
 
-    - name: Arm1 - the held policy is NOT projected onto the shared gateway
-      description: |
-        The guard holds the SecurityPolicy back, so no downstream copy exists in
-        the tenant's mapped namespace (ns-<upstream-namespace-uid>). If a copy is
-        found, the poison reached the shared gateway and the guard failed.
-      try:
-        - script:
-            cluster: nso-upstream
-            skipCommandOutput: true
-            skipLogOutput: true
-            content: |
-              kubectl get ns $NAMESPACE -o json
-            outputs:
-              - name: downstreamNamespaceName
-                value: (join('-', ['ns', json_parse($stdout).metadata.uid]))
-        - script:
-            cluster: nso-downstream
-            env:
-              - name: DOWNSTREAM_NS
-                value: ($downstreamNamespaceName)
-            content: |
-              set -eu
-              FOUND=$(kubectl -n "${DOWNSTREAM_NS}" get securitypolicy tenant-oidc \
-                --ignore-not-found -o name 2>/dev/null || true)
-              if [ -n "${FOUND}" ]; then
-                echo "ERROR: held SecurityPolicy was projected downstream (${FOUND}); guard failed to hold the poison off the shared gateway"
-                kubectl -n "${DOWNSTREAM_NS}" get securitypolicy -o yaml || true
-                exit 1
-              fi
-              echo "OK: no downstream SecurityPolicy in ${DOWNSTREAM_NS}; guard held the poison off the shared gateway"
+    - name: 1 - the basic auth route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/basic-auth }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
 
-    - name: Arm1 - the neighbour still serves 200 with the held policy in place
-      description: |
-        Attaching a broken login policy to a shared gateway must not disturb the
-        neighbour. The guard holds it, so the neighbour keeps serving.
+    - name: 1 - the API key route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/api-key }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
+
+    - name: 1 - the OIDC route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/oidc }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
+
+    - name: 1 - the neighbour still serves 200
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -401,137 +425,8 @@ spec:
             - { name: scheme, value: https }
             - { name: expectCode, value: "200" }
 
-    # ---- Arm 2: even a fresh proxy pull stays healthy (EG-upgrade gate) ----
-    # Hand-deliver the poison directly onto the shared downstream gateway,
-    # bypassing the guard, exactly as the cert sub-test hand-delivers a bad
-    # certificate to reach the edge. A downstream gateway on the shared class
-    # carries a config-less OIDC SecurityPolicy (its clientSecret Secret is never
-    # created downstream). The namespace must carry the gateway-watch label
-    # meta.datumapis.com/upstream-cluster-name at creation.
-    - name: Arm2 - hand-deliver a config-less OIDC policy onto the shared gateway
-      try:
-        - description: The gateway only watches namespaces carrying this label; it must be present at creation.
-          create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: v1
-              kind: Namespace
-              metadata:
-                name: (join('-', ['bad', $namespace]))
-                labels:
-                  meta.datumapis.com/upstream-cluster-name: cluster-single
-        - create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: v1
-              kind: Pod
-              metadata:
-                name: echo-backend
-                namespace: (join('-', ['bad', $namespace]))
-                labels:
-                  purpose: bad-echo
-              spec:
-                containers:
-                  - name: backend
-                    image: ghcr.io/mccutchen/go-httpbin:2.18.1
-                    command: ["/bin/go-httpbin"]
-                    args: ["-host", "0.0.0.0", "-port", "8080"]
-                terminationGracePeriodSeconds: 0
-        - create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: v1
-              kind: Service
-              metadata:
-                name: echo-backend
-                namespace: (join('-', ['bad', $namespace]))
-              spec:
-                ports:
-                  - name: http
-                    port: 8080
-                    targetPort: 8080
-                selector:
-                  purpose: bad-echo
-        - create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: gateway.networking.k8s.io/v1
-              kind: Gateway
-              metadata:
-                name: bad-oidc-gateway
-                namespace: (join('-', ['bad', $namespace]))
-              spec:
-                gatewayClassName: ($downstreamGatewayClass)
-                listeners:
-                  - name: http
-                    protocol: HTTP
-                    port: 80
-                    hostname: bad-oidc.e2e.env.datum.net
-                    allowedRoutes:
-                      namespaces:
-                        from: Same
-        - create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: gateway.networking.k8s.io/v1
-              kind: HTTPRoute
-              metadata:
-                name: bad-oidc-route
-                namespace: (join('-', ['bad', $namespace]))
-              spec:
-                parentRefs:
-                  - name: bad-oidc-gateway
-                    kind: Gateway
-                rules:
-                  - matches:
-                      - path:
-                          type: PathPrefix
-                          value: /
-                    backendRefs:
-                      - name: echo-backend
-                        port: 8080
-        # The poison: an OIDC policy whose clientSecret Secret is never created in
-        # this namespace, so Envoy Gateway emits a config-less oauth2 listener
-        # filter. On EG v1.7.4 and v1.9.2 the route fails safe (per-route 5xx); on EG v1.8.x
-        # the whole listener snapshot is rejected on a fresh pull.
-        - create:
-            cluster: nso-downstream
-            resource:
-              apiVersion: gateway.envoyproxy.io/v1alpha1
-              kind: SecurityPolicy
-              metadata:
-                name: bad-oidc
-                namespace: (join('-', ['bad', $namespace]))
-              spec:
-                targetRefs:
-                  - group: gateway.networking.k8s.io
-                    kind: Gateway
-                    name: bad-oidc-gateway
-                oidc:
-                  provider:
-                    issuer: https://oidc.example.com
-                    authorizationEndpoint: https://oidc.example.com/authorize
-                    tokenEndpoint: https://oidc.example.com/token
-                  clientID: bad-oidc-client
-                  clientSecret:
-                    name: bad-oidc-client-secret
-                  redirectURL: https://bad-oidc.e2e.env.datum.net/oauth2/callback
-                  logoutPath: /logout
-      catch:
-        - script:
-            cluster: nso-downstream
-            env:
-              - name: BAD_NS
-                value: (join('-', ['bad', $namespace]))
-            content: |
-              kubectl -n "$BAD_NS" get gateway,httproute,securitypolicy -o yaml
-
-    - name: Arm2 - restart the shared proxy so it pulls the poisoned snapshot cold
-      description: |
-        The already-running proxy tolerates the poison by keeping its last-good
-        config; only a fresh pod re-pulling the xDS snapshot from scratch reveals
-        the zero-listener-chain outage. This restart is what makes the regression
-        observable.
+    # ---- 2: the same after the proxy pulls its configuration cold ----
+    - name: 2 - Restart the shared proxy so that it pulls its configuration cold
       use:
         template: ../_steps/restart-downstream-proxy.yaml
         with:
@@ -540,10 +435,7 @@ spec:
             - { name: envoyNamespace, value: datum-downstream-gateway }
             - { name: dataplaneCluster, value: nso-downstream }
 
-    - name: Arm2 - the neighbour still serves 200 after the fresh proxy pull
-      description: |
-        Decisive verdict. If the poison dropped the listener set, the neighbour's
-        :443 listener would come up empty and this would never return 200.
+    - name: 2 - the neighbour still serves 200 after the fresh proxy pull
       use:
         template: ../_steps/assert-http-response.yaml
         with:
@@ -553,10 +445,10 @@ spec:
             - { name: scheme, value: https }
             - { name: expectCode, value: "200" }
 
-    - name: Arm2 - the neighbour still blocks an attack with 403 after the fresh pull
+    - name: 2 - the neighbour still blocks an attack with 403 after the fresh pull
       try:
         - description: |
-            The neighbour's WAF listener survived the poison and still enforces.
+            The neighbour's WAF listener survived the missing Secrets and still enforces.
             A SQLi payload must be refused with 403; a 200 would mean the listener
             came up without its filter chain.
           script:
@@ -593,52 +485,37 @@ spec:
             content: |
               kubectl -n datum-downstream-gateway logs -l gateway.envoyproxy.io/owning-gatewayclass=$OWNING_GC -c envoy --tail=150
 
-    - name: Arm2 - the bad route fails on its own (per-route 5xx), not the whole gateway
-      description: |
-        The poison is contained to its own route. On the fail-safe EG versions
-        (v1.7.4, v1.9.2) the bad hostname returns a 5xx while its
-        neighbours keep serving. A 200 here would mean the broken policy was
-        silently ignored (the poison never exercised); a working neighbour with a
-        5xx bad route is the isolation this gate protects.
-      try:
-        - script:
-            timeout: 200s
-            cluster: nso-downstream
-            env:
-              - name: HOST
-                value: bad-oidc.e2e.env.datum.net
-              - name: OWNING_GC
-                value: ($downstreamGatewayClass)
-            content: |
-              set -eu
-              IP=$(kubectl get svc -n datum-downstream-gateway \
-                -l gateway.envoyproxy.io/owning-gatewayclass=$OWNING_GC \
-                -o jsonpath='{.items[0].spec.clusterIP}')
-              last=""
-              for i in $(seq 1 30); do
-                code=$(kubectl -n default exec conntest -- \
-                  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
-                  --resolve "${HOST}:80:${IP}" "http://${HOST}/get" 2>/dev/null || true)
-                last="${code}"
-                echo "attempt ${i}: bad route -> ${code}"
-                case "${code}" in
-                  5??) echo "OK: bad route fails on its own (${code}); poison contained to its route"; exit 0 ;;
-                  200) echo "ERROR: bad route served 200; the broken OIDC policy was ignored, so the poison was never exercised"; exit 1 ;;
-                esac
-                sleep 5
-              done
-              echo "ERROR: bad route never returned a 5xx (last ${last:-<none>}); expected the per-route fail-safe"
-              exit 1
-      catch:
-        - script:
-            cluster: nso-downstream
-            env:
-              - name: OWNING_GC
-                value: ($downstreamGatewayClass)
-            content: |
-              kubectl -n datum-downstream-gateway logs -l gateway.envoyproxy.io/owning-gatewayclass=$OWNING_GC -c envoy --tail=150
+    - name: 2 - the basic auth route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/basic-auth }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
 
-    - name: Arm2 - the restarted proxy has listeners with active filter chains
+    - name: 2 - the API key route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/api-key }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
+
+    - name: 2 - the OIDC route answers 500
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/oidc }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "500" }
+
+    - name: 2 - the restarted proxy has listeners with active filter chains
       description: |
         The direct config-presence check for the zero-listener-chain symptom.
         Fetch the fresh proxy's live config_dump and confirm its dynamic listeners
@@ -694,12 +571,12 @@ spec:
                 exit 1
               fi
               if [ -z "${ok}" ]; then
-                echo "ERROR: restarted proxy has no listener filter chains (or lost the neighbour listener); the poison dropped the listener set on a fresh pull"
+                echo "ERROR: restarted proxy has no listener filter chains (or lost the neighbour listener) after a fresh pull"
                 exit 1
               fi
               echo "OK: restarted proxy serves listeners with active filter chains including the neighbour"
 
-    - name: Arm2 - Envoy Gateway logged no listener rejection on the fresh pull
+    - name: 2 - Envoy Gateway logged no listener rejection on the fresh pull
       description: |
         The v1.8.x symptom is a rejected listener update carrying "config must be
         present" for the config-less oauth2 filter, which drops the whole snapshot.
@@ -734,12 +611,12 @@ spec:
               REJECTED=$(printf '%s' "${STATS}" | awk -F': ' '/lds.update_rejected/ {s+=$2} END{print s+0}')
               echo "total lds.update_rejected: ${REJECTED}"
               if [ "${REJECTED}" -ne 0 ]; then
-                echo "ERROR: the fresh proxy rejected a listener update (lds.update_rejected=${REJECTED}); the poison broke the snapshot"
+                echo "ERROR: the fresh proxy rejected a listener update (lds.update_rejected=${REJECTED})"
                 exit 1
               fi
               LOGS=$(kubectl -n datum-downstream-gateway logs "${POD}" -c envoy --tail=400 2>/dev/null || true)
               if printf '%s' "${LOGS}" | grep -qi 'config must be present'; then
-                echo "ERROR: proxy log carries a 'config must be present' listener rejection; the poison broke the snapshot"
+                echo "ERROR: proxy log carries a 'config must be present' listener rejection"
                 printf '%s\n' "${LOGS}" | grep -i 'config must be present' | head
                 exit 1
               fi
@@ -752,3 +629,103 @@ spec:
                 value: ($downstreamGatewayClass)
             content: |
               kubectl -n datum-downstream-gateway logs -l gateway.envoyproxy.io/owning-gatewayclass=$OWNING_GC -c envoy --tail=200
+
+    # ---- 3: the Secrets come, and nothing else changes ----
+    - name: 3 - Each Secret comes alone, and its policy is Accepted
+      try:
+        - create:
+            bindings:
+              - name: secretName
+                value: login-basic-auth
+            file: ../_fixtures/basic-auth-secret.yaml
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: proxyName
+                value: login-basic-auth
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
+        - create:
+            resource:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: login-api-key
+              stringData:
+                e2e: e2e-key
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: proxyName
+                value: login-api-key
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
+        - create:
+            resource:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: login-oidc
+              stringData:
+                client-secret: e2e-client-secret
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: proxyName
+                value: login-oidc
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
+      catch:
+        - script:
+            cluster: nso-upstream
+            content: |
+              kubectl -n $NAMESPACE get securitypolicy -o yaml
+              kubectl -n network-services-operator-system logs -l app.kubernetes.io/name=network-services-operator --tail=120
+
+    - name: 3 - the basic auth route asks for a login
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/basic-auth }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "401" }
+
+    - name: 3 - the basic auth route serves a good login
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: credentials, value: e2e:e2e-password }
+            - { name: path, value: /anything/basic-auth }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "200" }
+
+    - name: 3 - the API key route asks for a login
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/api-key }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "401" }
+
+    - name: 3 - the API key route serves a good login
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: "/anything/api-key?api-key=e2e-key" }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "200" }
+
+    - name: 3 - the OIDC route redirects to the identity provider
+      use:
+        template: ../_steps/assert-http-response.yaml
+        with:
+          bindings:
+            - { name: host, value: neighbour.e2e.env.datum.net }
+            - { name: path, value: /anything/oidc }
+            - { name: scheme, value: https }
+            - { name: expectCode, value: "302" }

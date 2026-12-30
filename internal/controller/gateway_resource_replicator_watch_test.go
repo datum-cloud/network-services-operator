@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -24,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -57,18 +60,47 @@ func TestReplicatorSharesTheTypedInformerOfAProject(t *testing.T) {
 }
 
 func TestReplicatorWatchesAKindNoControllerTypesAsUnstructured(t *testing.T) {
-	secretGVK := corev1.SchemeGroupVersion.WithKind("Secret")
+	configMapGVK := corev1.SchemeGroupVersion.WithKind("ConfigMap")
 
-	project := startReplicatorOnAProject(t, secretGVK)
+	project := startReplicatorOnAProject(t, configMapGVK)
 
-	for _, request := range project.waitForInformers(t, secretGVK, 1) {
+	for _, request := range project.waitForInformers(t, configMapGVK, 1) {
 		assert.IsType(t, &unstructured.Unstructured{}, request.obj,
-			"the replicator asked the project for a Secret informer of another type")
+			"the replicator asked the project for a ConfigMap informer of another type")
 	}
+}
+
+func TestALateSecretGetsTheSyncLabelOfItsSecurityPolicy(t *testing.T) {
+	plane := sharedPlanes(t)[0]
+	crd := filepath.Join(envoyGatewayCRDDir, "gateway.envoyproxy.io_securitypolicies.yaml")
+	_, err := envtest.InstallCRDs(plane.config, envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true})
+	require.NoError(t, err)
+	project := startReplicatorOnAProject(t, testGVK)
+	for _, request := range project.waitForInformers(t, secretGVK, 1) {
+		assert.IsType(t, &corev1.Secret{}, request.obj, "the replicator reads the Secret from another informer than it watches")
+	}
+
+	ctx := context.Background()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: scenarioSuffix(t)}}
+	require.NoError(t, plane.client.Create(ctx, ns))
+	require.NoError(t, plane.client.Create(ctx, newUnstructuredObject(ns.Name, "login", nil, map[string]any{
+		"targetRefs": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "web"}},
+		"basicAuth":  map[string]any{"users": map[string]any{"name": "login"}},
+	})))
+	require.Eventually(t, func() bool {
+		return plane.client.Get(ctx, client.ObjectKey{Namespace: "ns-" + string(ns.UID), Name: "login"}, newUnstructuredForGVK(testGVK)) == nil
+	}, 30*time.Second, 250*time.Millisecond, "the policy was not written downstream")
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "login"}}
+	require.NoError(t, plane.client.Create(ctx, secret))
+	require.Eventually(t, func() bool {
+		return plane.client.Get(ctx, client.ObjectKeyFromObject(secret), secret) == nil && metav1.HasLabel(secret.ObjectMeta, gatewaySyncLabel)
+	}, 10*time.Second, 250*time.Millisecond, "the Secret did not get the gateway-sync label")
 }
 
 func TestSharedTypedInformersAreDefaultReplicatedKindsOfTheirOwnType(t *testing.T) {
 	testScheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(testScheme))
 	require.NoError(t, networkingv1alpha.AddToScheme(testScheme))
 	require.NoError(t, networkingv1alpha1.AddToScheme(testScheme))
 	require.NoError(t, envoygatewayv1alpha1.AddToScheme(testScheme))

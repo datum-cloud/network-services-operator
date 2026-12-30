@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -400,19 +401,6 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 		if err := r.reconcileReferencedSecretLabels(ctx, upstreamClient, resource.gvk, upstreamObj.GetNamespace()); err != nil {
 			syncOutcome = syncOutcomeError
 			return ctrl.Result{}, err
-		}
-
-		missing, err := r.missingDownstreamSecrets(ctx, upstreamObj, downstreamStrategy)
-		if err != nil {
-			syncOutcome = syncOutcomeError
-			return ctrl.Result{}, err
-		}
-		if len(missing) > 0 {
-			if err := r.holdSecurityPolicy(ctx, resource, upstreamClient, upstreamObj, missing); err != nil {
-				syncOutcome = syncOutcomeError
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
 		}
 	}
 
@@ -977,13 +965,22 @@ func defaultGatewayEnvoyReasonHandlers() conditionReasonHandlers {
 				Message: "conflicting policy attachments detected",
 			},
 			string(gwapiv1.PolicyReasonInvalid): {
-				Message: "policy configuration is invalid",
+				MessageFunc: invalidPolicyMessage,
 			},
 			string(gwapiv1.PolicyReasonTargetNotFound): {
 				Message: "referenced resource not found in upstream namespace",
 			},
 		},
 	}
+}
+
+var missingSecretMessage = regexp.MustCompile(`secret [^\s/]+/(\S+) does not exist`)
+
+func invalidPolicyMessage(existing string) string {
+	if match := missingSecretMessage.FindStringSubmatch(existing); match != nil {
+		return fmt.Sprintf("referenced secret %s does not exist", match[1])
+	}
+	return "policy configuration is invalid"
 }
 
 func (r *GatewayResourceReplicatorReconciler) finalize(
@@ -1088,18 +1085,7 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 		builder = builder.WatchesRawSource(clusterSrc)
 
 		if isSecurityPolicyGVK(gvk) {
-			secretSrc := mcsource.TypedKind(
-				newUnstructuredForGVK(secretGVK),
-				downstreamclient.OwnedRequestsOnlyFunc(ownership, "gateway_resource_replicator", r.enqueueSecurityPoliciesForDownstreamSecret(gvk)),
-				downstreamclient.OwnedByReplica[*unstructured.Unstructured](ownership, r.DownstreamCluster.GetClient(), "gateway_resource_replicator"),
-			)
-
-			secretClusterSrc, _, err := secretSrc.ForCluster("", r.DownstreamCluster)
-			if err != nil {
-				return fmt.Errorf("failed to build downstream secret watch for %s: %w", gvk.String(), err)
-			}
-
-			builder = builder.WatchesRawSource(secretClusterSrc)
+			builder = builder.Watches(upstreamWatchObject(secretGVK), enqueueSecurityPoliciesForSecret(gvk))
 		}
 	}
 
@@ -1113,6 +1099,7 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 }
 
 var sharedTypedInformers = map[schema.GroupVersionKind]func() client.Object{
+	secretGVK: func() client.Object { return &corev1.Secret{} },
 	networkingv1alpha.GroupVersion.WithKind(KindHTTPProxy):               func() client.Object { return &networkingv1alpha.HTTPProxy{} },
 	networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy): func() client.Object { return &networkingv1alpha.TrafficProtectionPolicy{} },
 	networkingv1alpha.GroupVersion.WithKind(KindNetwork):                 func() client.Object { return &networkingv1alpha.Network{} },

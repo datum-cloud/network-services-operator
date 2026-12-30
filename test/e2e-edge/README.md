@@ -66,14 +66,15 @@ confirms its listener is isolated while sibling listeners keep serving real
 traffic — the "one bad resource freezes everything" failure mode, contained.
 
 ### One tenant's broken login policy can't black out the shared gateway
-A tenant login policy (basic auth, API key or OIDC) can point at a missing
-secret. That must not drop other tenants' traffic on the shared gateway. The
-policy's own route answers 500, and the policy's status names the missing secret.
-A neighbor's route keeps serving, also after a cold restart of the shared proxy.
-When the secret comes, the route asks for a login with nothing else changed.
-This doubles as the Envoy Gateway upgrade gate. It is green on a fail-safe
-version (v1.7.x, v1.9.2) and red on v1.8.x while the upstream bug is unfixed. So
-"green" does not mean that the upstream bug is fixed.
+A tenant OIDC policy that points at a missing secret must not drop every other
+tenant's traffic on the shared gateway. The test proves both defenses: the
+operator holds such a policy back until its secret is present (so the poison
+never reaches the proxy), and — even if the poison is placed directly on the
+gateway — a neighbor's route keeps serving after the shared proxy is restarted
+cold, while the bad route fails on its own. This doubles as the Envoy Gateway
+upgrade gate: it is green on a fail-safe version (v1.7.x, v1.9.2) and flips red only if
+EG runs v1.8.x while the upstream bug is unfixed, so "green" never gets misread as
+"the upstream bug is fixed".
 
 ### A site never answers for another site's connection
 Hostnames on the edge share an IP and a certificate, so a browser reuses one

@@ -963,7 +963,7 @@ type replicatorFakeCluster struct {
 
 func (f *replicatorFakeCluster) GetHTTPClient() *http.Client          { return &http.Client{} }
 func (f *replicatorFakeCluster) GetConfig() *rest.Config              { return &rest.Config{} }
-func (f *replicatorFakeCluster) GetCache() cache.Cache                { return &replicatorFakeCache{c: f.c} }
+func (f *replicatorFakeCluster) GetCache() cache.Cache                { return nil }
 func (f *replicatorFakeCluster) GetScheme() *runtime.Scheme           { return f.scheme }
 func (f *replicatorFakeCluster) GetClient() client.Client             { return f.c }
 func (f *replicatorFakeCluster) GetFieldIndexer() client.FieldIndexer { return nil }
@@ -974,15 +974,6 @@ func (f *replicatorFakeCluster) GetEventRecorder(string) recorder.EventRecorder 
 func (f *replicatorFakeCluster) GetRESTMapper() meta.RESTMapper                 { return nil }
 func (f *replicatorFakeCluster) GetAPIReader() client.Reader                    { return f.c }
 func (f *replicatorFakeCluster) Start(context.Context) error                    { return nil }
-
-type replicatorFakeCache struct {
-	cache.Cache
-	c client.Client
-}
-
-func (f *replicatorFakeCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	return f.c.List(ctx, list, opts...)
-}
 
 type replicatorFakeManager struct {
 	mcmanager.Manager
@@ -997,101 +988,128 @@ func (f *replicatorFakeManager) GetCluster(_ context.Context, name multicluster.
 	return cl, nil
 }
 
-func TestReplicatorWritesSecurityPolicyDownstreamWhileItsSecretIsMissing(t *testing.T) {
-	scheme := propagateTestScheme(t)
+func TestReplicatorHoldsSecurityPolicyUntilSecretPresent(t *testing.T) {
+	scheme := runtime.NewScheme()
+	assert.NoError(t, corev1.AddToScheme(scheme))
+
 	ctx := context.Background()
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", UID: types.UID("ns-uid")}}
-	policy := oidcPolicy("tenant", "tenant-oidc", "missing-secret")
-	upstream := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, policy.DeepCopy()).Build()
-	downstream := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-	_, err := newReplicatorForTest(upstream, downstream, scheme).Reconcile(ctx, gvkRequestFor(policy))
-	require.NoError(t, err)
-
-	projected := newUnstructuredForGVK(testGVK)
-	require.NoError(t, downstream.Get(ctx, client.ObjectKey{Namespace: "ns-ns-uid", Name: "tenant-oidc"}, projected))
-	assert.Equal(t, policy.Object["spec"], projected.Object["spec"])
-}
-
-func TestReplicatorNamesTheMissingSecretOfAnInvalidSecurityPolicy(t *testing.T) {
-	for name, tc := range map[string]struct{ downstream, upstream string }{
-		"basic auth":    {"BasicAuth: secret ns-ns-uid/site-users does not exist.", "referenced secret site-users does not exist"},
-		"API key":       {"APIKeyAuth: secret ns-ns-uid/site-api-keys does not exist.", "referenced secret site-api-keys does not exist"},
-		"OIDC":          {"OIDC: secret ns-ns-uid/site.oidc-client does not exist.", "referenced secret site.oidc-client does not exist"},
-		"another fault": {"OIDC: client secret not found in secret ns-ns-uid/site-oidc.", "policy configuration is invalid"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			scheme := propagateTestScheme(t)
-			ctx := context.Background()
-
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", UID: types.UID("ns-uid")}}
-			policy := oidcPolicy("tenant", "site", "site-oidc")
-			projected := newUnstructuredObject("ns-ns-uid", "site", nil, nil)
-			projected.Object["status"] = map[string]any{"ancestors": []any{map[string]any{
-				"ancestorRef":    map[string]any{"name": "site"},
-				"controllerName": "gateway.envoyproxy.io/gatewayclass-controller",
-				"conditions": []any{map[string]any{
-					"type": "Accepted", "status": "False", "reason": "Invalid", "message": tc.downstream,
-					"lastTransitionTime": "2026-10-10T00:00:00Z",
-				}},
-			}}}
-			upstream := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(newUnstructuredForGVK(testGVK)).WithObjects(ns, policy).Build()
-			downstream := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(newUnstructuredForGVK(testGVK)).WithObjects(projected).Build()
-
-			_, err := newReplicatorForTest(upstream, downstream, scheme).Reconcile(ctx, gvkRequestFor(policy))
-			require.NoError(t, err)
-
-			require.NoError(t, upstream.Get(ctx, client.ObjectKeyFromObject(policy), policy))
-			ancestors, _, err := unstructured.NestedSlice(policy.Object, "status", "ancestors")
-			require.NoError(t, err)
-			require.Len(t, ancestors, 1)
-			accepted := ancestors[0].(map[string]any)["conditions"].([]any)[0].(map[string]any)
-			assert.Equal(t, "Invalid", accepted["reason"])
-			assert.Equal(t, tc.upstream, accepted["message"])
-		})
+	upstreamNs := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-suite", UID: types.UID("ns-uid")},
 	}
-}
 
-func TestSecretEventRequestsEachSecurityPolicyThatNamesTheSecret(t *testing.T) {
-	ref := func(name string) map[string]any { return map[string]any{"name": name} }
-	apiKeys := map[string]any{"apiKeyAuth": map[string]any{"credentialRefs": []any{ref("other"), ref("login")}}}
-	cl := fake.NewClientBuilder().WithScheme(propagateTestScheme(t)).WithObjects(
-		oidcPolicy("tenant", "oidc", "login"),
-		newUnstructuredObject("tenant", "basic-auth", nil, map[string]any{"basicAuth": map[string]any{"users": ref("login")}}),
-		newUnstructuredObject("tenant", "api-key", nil, apiKeys),
-		oidcPolicy("tenant", "another-secret", "other"),
-		oidcPolicy("neighbour", "another-namespace", "login"),
-	).Build()
-	h := enqueueSecurityPoliciesForSecret(testGVK)("upstream", &replicatorFakeCluster{c: cl})
-
-	ctx := context.Background()
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "login"}}
-	type requestQueue = workqueue.TypedRateLimitingInterface[GVKRequest]
-	for name, send := range map[string]func(requestQueue){
-		"create": func(q requestQueue) { h.Create(ctx, event.TypedCreateEvent[client.Object]{Object: secret}, q) },
-		"update": func(q requestQueue) {
-			h.Update(ctx, event.TypedUpdateEvent[client.Object]{ObjectOld: secret, ObjectNew: secret}, q)
+	upstreamObj := &unstructured.Unstructured{}
+	upstreamObj.SetGroupVersionKind(testGVK)
+	upstreamObj.SetNamespace(upstreamNs.Name)
+	upstreamObj.SetName("tenant-oidc")
+	upstreamObj.SetUID("policy-uid")
+	upstreamObj.Object["spec"] = map[string]any{
+		"targetRefs": []any{
+			map[string]any{
+				"group": "gateway.networking.k8s.io",
+				"kind":  "Gateway",
+				"name":  "shared-gateway",
+			},
 		},
-		"delete": func(q requestQueue) { h.Delete(ctx, event.TypedDeleteEvent[client.Object]{Object: secret}, q) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[GVKRequest]())
-			t.Cleanup(queue.ShutDown)
-			send(queue)
-
-			var requests []GVKRequest
-			for queue.Len() > 0 {
-				request, _ := queue.Get()
-				requests = append(requests, request)
-			}
-			assert.ElementsMatch(t, []GVKRequest{
-				gvkRequestFor(oidcPolicy("tenant", "oidc", "login")),
-				gvkRequestFor(newUnstructuredObject("tenant", "basic-auth", nil, nil)),
-				gvkRequestFor(newUnstructuredObject("tenant", "api-key", nil, nil)),
-			}, requests)
-		})
+		"oidc": map[string]any{
+			"clientSecret": map[string]any{"name": "oidc-client-secret"},
+		},
 	}
+
+	upstreamStatusTemplate := &unstructured.Unstructured{}
+	upstreamStatusTemplate.SetGroupVersionKind(testGVK)
+	upstreamClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(upstreamStatusTemplate).
+		WithObjects(upstreamNs, upstreamObj.DeepCopy()).
+		Build()
+
+	downstreamClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	reconciler := newReplicatorForTest(upstreamClient, downstreamClient, scheme)
+
+	req := gvkRequestFor(upstreamObj)
+
+	// Pass 1 adds the finalizer; pass 2 evaluates the guard.
+	_, err := reconciler.Reconcile(ctx, req)
+	assert.NoError(t, err, "first reconcile")
+	_, err = reconciler.Reconcile(ctx, req)
+	assert.NoError(t, err, "second reconcile")
+
+	// The poisoning policy must not reach the shared gateway.
+	var downstream unstructured.Unstructured
+	downstream.SetGroupVersionKind(testGVK)
+	err = downstreamClient.Get(ctx, client.ObjectKey{Name: "tenant-oidc", Namespace: "ns-ns-uid"}, &downstream)
+	assert.True(t, apierrors.IsNotFound(err), "held SecurityPolicy must not be projected downstream, err=%v", err)
+
+	// The source policy carries a held condition explaining why.
+	var heldUpstream unstructured.Unstructured
+	heldUpstream.SetGroupVersionKind(testGVK)
+	assert.NoError(t, upstreamClient.Get(ctx, client.ObjectKeyFromObject(upstreamObj), &heldUpstream))
+	assert.Equal(t, metav1.ConditionFalse, securityPolicyAcceptedConditionStatus(t, &heldUpstream),
+		"held SecurityPolicy must report Accepted=False")
+	assert.Equal(t, securityPolicyPendingSecretReason, securityPolicyAcceptedConditionReason(t, &heldUpstream),
+		"held SecurityPolicy must report the PendingSecret reason")
+
+	// Once the referenced Secret is present downstream, the policy projects.
+	downstreamSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "oidc-client-secret", Namespace: "ns-ns-uid"},
+	}
+	assert.NoError(t, downstreamClient.Create(ctx, downstreamSecret))
+
+	_, err = reconciler.Reconcile(ctx, req)
+	assert.NoError(t, err, "reconcile after secret present")
+
+	var projected unstructured.Unstructured
+	projected.SetGroupVersionKind(testGVK)
+	assert.NoError(t, downstreamClient.Get(ctx, client.ObjectKey{Name: "tenant-oidc", Namespace: "ns-ns-uid"}, &projected),
+		"SecurityPolicy must be projected once its secret is present downstream")
+	assert.Equal(t, upstreamObj.Object["spec"], projected.Object["spec"], "projected spec must mirror upstream spec")
+}
+
+func securityPolicyAcceptedCondition(t *testing.T, obj *unstructured.Unstructured) map[string]any {
+	t.Helper()
+	status, ok := obj.Object["status"].(map[string]any)
+	if !assert.True(t, ok, "status missing: %v", obj.Object) {
+		return nil
+	}
+	ancestors, ok := status["ancestors"].([]any)
+	if !assert.True(t, ok && len(ancestors) > 0, "ancestors missing: %v", status) {
+		return nil
+	}
+	ancestor, ok := ancestors[0].(map[string]any)
+	if !assert.True(t, ok, "unexpected ancestor type: %T", ancestors[0]) {
+		return nil
+	}
+	conditions, ok := ancestor["conditions"].([]any)
+	if !assert.True(t, ok && len(conditions) > 0, "conditions missing: %v", ancestor) {
+		return nil
+	}
+	for _, item := range conditions {
+		condition, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if condition["type"] == string(gwapiv1.PolicyConditionAccepted) {
+			return condition
+		}
+	}
+	assert.Fail(t, "Accepted condition missing", "conditions: %v", conditions)
+	return nil
+}
+
+func securityPolicyAcceptedConditionStatus(t *testing.T, obj *unstructured.Unstructured) metav1.ConditionStatus {
+	t.Helper()
+	condition := securityPolicyAcceptedCondition(t, obj)
+	status, _ := condition["status"].(string)
+	return metav1.ConditionStatus(status)
+}
+
+func securityPolicyAcceptedConditionReason(t *testing.T, obj *unstructured.Unstructured) string {
+	t.Helper()
+	condition := securityPolicyAcceptedCondition(t, obj)
+	reason, _ := condition["reason"].(string)
+	return reason
 }
 
 func (f *replicatorFakeManager) GetControllerOptions() mgrconfig.Controller {

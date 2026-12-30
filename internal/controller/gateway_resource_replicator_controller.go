@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -964,13 +965,22 @@ func defaultGatewayEnvoyReasonHandlers() conditionReasonHandlers {
 				Message: "conflicting policy attachments detected",
 			},
 			string(gwapiv1.PolicyReasonInvalid): {
-				Message: "policy configuration is invalid",
+				MessageFunc: invalidPolicyMessage,
 			},
 			string(gwapiv1.PolicyReasonTargetNotFound): {
 				Message: "referenced resource not found in upstream namespace",
 			},
 		},
 	}
+}
+
+var missingSecretMessage = regexp.MustCompile(`secret [^\s/]+/(\S+) does not exist`)
+
+func invalidPolicyMessage(existing string) string {
+	if match := missingSecretMessage.FindStringSubmatch(existing); match != nil {
+		return fmt.Sprintf("referenced secret %s does not exist", match[1])
+	}
+	return "policy configuration is invalid"
 }
 
 func (r *GatewayResourceReplicatorReconciler) finalize(

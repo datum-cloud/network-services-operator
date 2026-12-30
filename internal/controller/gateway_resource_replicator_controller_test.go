@@ -1005,6 +1005,45 @@ func TestReplicatorWritesSecurityPolicyDownstreamWhileItsSecretIsMissing(t *test
 	assert.Equal(t, policy.Object["spec"], projected.Object["spec"])
 }
 
+func TestReplicatorNamesTheMissingSecretOfAnInvalidSecurityPolicy(t *testing.T) {
+	for name, tc := range map[string]struct{ downstream, upstream string }{
+		"basic auth":    {"BasicAuth: secret ns-ns-uid/site-users does not exist.", "referenced secret site-users does not exist"},
+		"API key":       {"APIKeyAuth: secret ns-ns-uid/site-api-keys does not exist.", "referenced secret site-api-keys does not exist"},
+		"OIDC":          {"OIDC: secret ns-ns-uid/site.oidc-client does not exist.", "referenced secret site.oidc-client does not exist"},
+		"another fault": {"OIDC: client secret not found in secret ns-ns-uid/site-oidc.", "policy configuration is invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := propagateTestScheme(t)
+			ctx := context.Background()
+
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", UID: types.UID("ns-uid")}}
+			policy := oidcPolicy("tenant", "site", "site-oidc")
+			projected := newUnstructuredObject("ns-ns-uid", "site", nil, nil)
+			projected.Object["status"] = map[string]any{"ancestors": []any{map[string]any{
+				"ancestorRef":    map[string]any{"name": "site"},
+				"controllerName": "gateway.envoyproxy.io/gatewayclass-controller",
+				"conditions": []any{map[string]any{
+					"type": "Accepted", "status": "False", "reason": "Invalid", "message": tc.downstream,
+					"lastTransitionTime": "2026-10-10T00:00:00Z",
+				}},
+			}}}
+			upstream := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(newUnstructuredForGVK(testGVK)).WithObjects(ns, policy).Build()
+			downstream := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(newUnstructuredForGVK(testGVK)).WithObjects(projected).Build()
+
+			_, err := newReplicatorForTest(upstream, downstream, scheme).Reconcile(ctx, gvkRequestFor(policy))
+			require.NoError(t, err)
+
+			require.NoError(t, upstream.Get(ctx, client.ObjectKeyFromObject(policy), policy))
+			ancestors, _, err := unstructured.NestedSlice(policy.Object, "status", "ancestors")
+			require.NoError(t, err)
+			require.Len(t, ancestors, 1)
+			accepted := ancestors[0].(map[string]any)["conditions"].([]any)[0].(map[string]any)
+			assert.Equal(t, "Invalid", accepted["reason"])
+			assert.Equal(t, tc.upstream, accepted["message"])
+		})
+	}
+}
+
 func TestSecretEventRequestsEachSecurityPolicyThatNamesTheSecret(t *testing.T) {
 	ref := func(name string) map[string]any { return map[string]any{"name": name} }
 	apiKeys := map[string]any{"apiKeyAuth": map[string]any{"credentialRefs": []any{ref("other"), ref("login")}}}

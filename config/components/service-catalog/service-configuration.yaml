@@ -41,6 +41,8 @@ spec:
           description: Namespace of the HTTPRoute that served the request.
         - name: project_name
           description: Name of the project serving the request.
+        - name: source
+          description: Where the traffic left the network. alb for the load balancer.
   metrics:
     - name: networking.datumapis.com/gateway/requests
       displayName: ALB Requests
@@ -58,7 +60,20 @@ spec:
       description: Bytes sent downstream by the ALB.
       kind: Delta
       unit: By
+      phase: Deprecated
       dimensions:
+        - region
+        - gateway_class
+        - httproute_name
+        - httproute_namespace
+        - project_name
+    - name: networking.datumapis.com/egress-bytes
+      displayName: Egress data
+      description: Bytes sent from our network to the internet, from every source.
+      kind: Delta
+      unit: By
+      dimensions:
+        - source
         - region
         - gateway_class
         - httproute_name
@@ -108,5 +123,6 @@ spec:
         metrics:
           - networking.datumapis.com/gateway/requests
           - networking.datumapis.com/gateway/egress-bytes
+          - networking.datumapis.com/egress-bytes
           - networking.datumapis.com/gateway/ingress-bytes
           - networking.datumapis.com/gateway/connection-seconds

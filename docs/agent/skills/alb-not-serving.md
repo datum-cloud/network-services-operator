@@ -46,7 +46,7 @@ hostname), the origin behind it is refusing connections, or it was created
 moments ago. The first two show up in the access logs; the third does not show
 up anywhere.
 
-## Two cases nothing reports as a fault
+## Two cases that are easy to miss
 
 - **No traffic protection.** Creating a load balancer in the portal attaches it
   on a best-effort basis, so a load balancer with none is common and no
@@ -55,7 +55,8 @@ up anywhere.
 - **Basic auth half-installed.** A security policy without its secret makes
   requests fail with a 500. `alb_diagnose` does not report it, but the policy's
   status names the missing secret, and `alb_get` shows it under `basicAuth`. The
-  fix is to create that secret; nothing else has to change.
+  fix is to create that secret; nothing else has to change. The reverse, a secret
+  without its policy, asks nobody for a login.
 
 ## What to say
 

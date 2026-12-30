@@ -1075,18 +1075,7 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 		builder = builder.WatchesRawSource(clusterSrc)
 
 		if isSecurityPolicyGVK(gvk) {
-			secretSrc := mcsource.TypedKind(
-				newUnstructuredForGVK(secretGVK),
-				downstreamclient.OwnedRequestsOnlyFunc(ownership, "gateway_resource_replicator", r.enqueueSecurityPoliciesForDownstreamSecret(gvk)),
-				downstreamclient.OwnedByReplica[*unstructured.Unstructured](ownership, r.DownstreamCluster.GetClient(), "gateway_resource_replicator"),
-			)
-
-			secretClusterSrc, _, err := secretSrc.ForCluster("", r.DownstreamCluster)
-			if err != nil {
-				return fmt.Errorf("failed to build downstream secret watch for %s: %w", gvk.String(), err)
-			}
-
-			builder = builder.WatchesRawSource(secretClusterSrc)
+			builder = builder.Watches(upstreamWatchObject(secretGVK), enqueueSecurityPoliciesForSecret(gvk))
 		}
 	}
 

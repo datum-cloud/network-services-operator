@@ -1005,6 +1005,47 @@ func TestReplicatorWritesSecurityPolicyDownstreamWhileItsSecretIsMissing(t *test
 	assert.Equal(t, policy.Object["spec"], projected.Object["spec"])
 }
 
+func TestSecretEventRequestsEachSecurityPolicyThatNamesTheSecret(t *testing.T) {
+	ref := func(name string) map[string]any { return map[string]any{"name": name} }
+	apiKeys := map[string]any{"apiKeyAuth": map[string]any{"credentialRefs": []any{ref("other"), ref("login")}}}
+	cl := fake.NewClientBuilder().WithScheme(propagateTestScheme(t)).WithObjects(
+		oidcPolicy("tenant", "oidc", "login"),
+		newUnstructuredObject("tenant", "basic-auth", nil, map[string]any{"basicAuth": map[string]any{"users": ref("login")}}),
+		newUnstructuredObject("tenant", "api-key", nil, apiKeys),
+		oidcPolicy("tenant", "another-secret", "other"),
+		oidcPolicy("neighbour", "another-namespace", "login"),
+	).Build()
+	h := enqueueSecurityPoliciesForSecret(testGVK)("upstream", &replicatorFakeCluster{c: cl})
+
+	ctx := context.Background()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "login"}}
+	type requestQueue = workqueue.TypedRateLimitingInterface[GVKRequest]
+	for name, send := range map[string]func(requestQueue){
+		"create": func(q requestQueue) { h.Create(ctx, event.TypedCreateEvent[client.Object]{Object: secret}, q) },
+		"update": func(q requestQueue) {
+			h.Update(ctx, event.TypedUpdateEvent[client.Object]{ObjectOld: secret, ObjectNew: secret}, q)
+		},
+		"delete": func(q requestQueue) { h.Delete(ctx, event.TypedDeleteEvent[client.Object]{Object: secret}, q) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[GVKRequest]())
+			t.Cleanup(queue.ShutDown)
+			send(queue)
+
+			var requests []GVKRequest
+			for queue.Len() > 0 {
+				request, _ := queue.Get()
+				requests = append(requests, request)
+			}
+			assert.ElementsMatch(t, []GVKRequest{
+				gvkRequestFor(oidcPolicy("tenant", "oidc", "login")),
+				gvkRequestFor(newUnstructuredObject("tenant", "basic-auth", nil, nil)),
+				gvkRequestFor(newUnstructuredObject("tenant", "api-key", nil, nil)),
+			}, requests)
+		})
+	}
+}
+
 func (f *replicatorFakeManager) GetControllerOptions() mgrconfig.Controller {
 	return mgrconfig.Controller{}
 }

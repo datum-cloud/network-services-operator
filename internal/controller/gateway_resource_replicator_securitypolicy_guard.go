@@ -11,12 +11,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
-
-	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 )
 
 var secretGVK = schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Secret"}
@@ -91,48 +90,26 @@ func securityPolicyReferencesSecret(obj *unstructured.Unstructured, namespace, n
 	return false
 }
 
-// enqueueSecurityPoliciesForDownstreamSecret re-enqueues the SecurityPolicies
-// that reference a Secret once that Secret becomes available in the downstream
-// control plane, so a held policy is projected as soon as it is safe.
-func (r *GatewayResourceReplicatorReconciler) enqueueSecurityPoliciesForDownstreamSecret(
+func enqueueSecurityPoliciesForSecret(
 	securityPolicyGVK schema.GroupVersionKind,
-) mchandler.TypedEventHandlerFunc[*unstructured.Unstructured, GVKRequest] {
-	return func(_ multicluster.ClusterName, _ cluster.Cluster) handler.TypedEventHandler[*unstructured.Unstructured, GVKRequest] {
-		return handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, downstreamSecret *unstructured.Unstructured) []GVKRequest {
-			labels := downstreamSecret.GetLabels()
-			if labels == nil {
-				return nil
-			}
-
-			upstreamNamespace := labels[downstreamclient.UpstreamOwnerNamespaceLabel]
-			secretName := labels[downstreamclient.UpstreamOwnerNameLabel]
-			if upstreamNamespace == "" || secretName == "" {
-				return nil
-			}
-
-			clusterName := multicluster.ClusterName(
-				downstreamclient.UpstreamClusterNameFromLabel(labels[downstreamclient.UpstreamOwnerClusterNameLabel]),
-			)
-
-			upstreamCluster, err := r.mgr.GetCluster(ctx, clusterName)
-			if err != nil {
-				return nil
-			}
-
+) mchandler.TypedEventHandlerFunc[client.Object, GVKRequest] {
+	return func(clusterName multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, GVKRequest] {
+		return handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, secret client.Object) []GVKRequest {
 			list := &unstructured.UnstructuredList{}
 			list.SetGroupVersionKind(schema.GroupVersionKind{
 				Group:   securityPolicyGVK.Group,
 				Version: securityPolicyGVK.Version,
 				Kind:    securityPolicyGVK.Kind + "List",
 			})
-			if err := upstreamCluster.GetClient().List(ctx, list, client.InNamespace(upstreamNamespace)); err != nil {
+			if err := cl.GetClient().List(ctx, list, client.InNamespace(secret.GetNamespace())); err != nil {
+				log.FromContext(ctx).Error(err, "failed to list SecurityPolicies for Secret", jsonKeyNamespace, secret.GetNamespace(), jsonKeyName, secret.GetName())
 				return nil
 			}
 
 			var requests []GVKRequest
 			for i := range list.Items {
 				policy := &list.Items[i]
-				if !securityPolicyReferencesSecret(policy, upstreamNamespace, secretName) {
+				if !securityPolicyReferencesSecret(policy, secret.GetNamespace(), secret.GetName()) {
 					continue
 				}
 				requests = append(requests, GVKRequest{

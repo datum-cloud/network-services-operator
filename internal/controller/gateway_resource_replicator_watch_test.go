@@ -60,13 +60,13 @@ func TestReplicatorSharesTheTypedInformerOfAProject(t *testing.T) {
 }
 
 func TestReplicatorWatchesAKindNoControllerTypesAsUnstructured(t *testing.T) {
-	secretGVK := corev1.SchemeGroupVersion.WithKind("Secret")
+	configMapGVK := corev1.SchemeGroupVersion.WithKind("ConfigMap")
 
-	project := startReplicatorOnAProject(t, secretGVK)
+	project := startReplicatorOnAProject(t, configMapGVK)
 
-	for _, request := range project.waitForInformers(t, secretGVK, 1) {
+	for _, request := range project.waitForInformers(t, configMapGVK, 1) {
 		assert.IsType(t, &unstructured.Unstructured{}, request.obj,
-			"the replicator asked the project for a Secret informer of another type")
+			"the replicator asked the project for a ConfigMap informer of another type")
 	}
 }
 
@@ -75,7 +75,10 @@ func TestALateSecretGetsTheSyncLabelOfItsSecurityPolicy(t *testing.T) {
 	crd := filepath.Join(envoyGatewayCRDDir, "gateway.envoyproxy.io_securitypolicies.yaml")
 	_, err := envtest.InstallCRDs(plane.config, envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true})
 	require.NoError(t, err)
-	startReplicatorOnAProject(t, testGVK)
+	project := startReplicatorOnAProject(t, testGVK)
+	for _, request := range project.waitForInformers(t, secretGVK, 1) {
+		assert.IsType(t, &corev1.Secret{}, request.obj, "the replicator reads the Secret from another informer than it watches")
+	}
 
 	ctx := context.Background()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: scenarioSuffix(t)}}
@@ -97,6 +100,7 @@ func TestALateSecretGetsTheSyncLabelOfItsSecurityPolicy(t *testing.T) {
 
 func TestSharedTypedInformersAreDefaultReplicatedKindsOfTheirOwnType(t *testing.T) {
 	testScheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(testScheme))
 	require.NoError(t, networkingv1alpha.AddToScheme(testScheme))
 	require.NoError(t, networkingv1alpha1.AddToScheme(testScheme))
 	require.NoError(t, envoygatewayv1alpha1.AddToScheme(testScheme))

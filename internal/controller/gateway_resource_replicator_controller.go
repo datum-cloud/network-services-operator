@@ -1099,6 +1099,7 @@ func (r *GatewayResourceReplicatorReconciler) SetupWithManager(mgr mcmanager.Man
 }
 
 var sharedTypedInformers = map[schema.GroupVersionKind]func() client.Object{
+	secretGVK: func() client.Object { return &corev1.Secret{} },
 	networkingv1alpha.GroupVersion.WithKind(KindHTTPProxy):               func() client.Object { return &networkingv1alpha.HTTPProxy{} },
 	networkingv1alpha.GroupVersion.WithKind(KindTrafficProtectionPolicy): func() client.Object { return &networkingv1alpha.TrafficProtectionPolicy{} },
 	networkingv1alpha.GroupVersion.WithKind(KindNetwork):                 func() client.Object { return &networkingv1alpha.Network{} },

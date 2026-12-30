@@ -1,5 +1,5 @@
-# A basic auth policy in the alb CLI's shape: named after its HTTPRoute
-# ($proxyName), with its users in the Secret ($secretName).
+# The basic auth policy of the basic-auth-secret-lifecycle scenario, in the alb
+# CLI's shape: named after the proxy, on the proxy's HTTPRoute.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:

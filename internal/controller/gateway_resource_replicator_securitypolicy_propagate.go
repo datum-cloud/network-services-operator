@@ -22,7 +22,7 @@ const (
 // reconcileReferencedSecretLabels keeps the gateway-sync label on the upstream
 // Secrets a SecurityPolicy references in step with the live policies in the
 // namespace. Labeled Secrets are mirrored downstream by the replicator (and
-// propagated to the edge by Karmada).
+// propagated to the edge by Karmada), which is what releases the guard's hold.
 //
 // Only same-namespace references are auto-managed so the refcount stays sound:
 // every managed Secret lives in the namespace whose policies are listed here.

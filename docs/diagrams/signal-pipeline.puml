@@ -44,13 +44,14 @@ note right of VEC
   1. parse_json(.message) → top-level fields
   2. abort if route_name !~ httproute/<ns>/<name>
   3. derive subject = "project_name"
-  4. emit 4 CloudEvents:
-     • requests        = "1"
-     • ingress-bytes   = bytes_received
-     • egress-bytes    = bytes_sent
-     • connection-secs = duration_ms / 1000
+  4. emit 5 CloudEvents:
+     • requests             = "1"
+     • ingress-bytes        = bytes_received
+     • gateway/egress-bytes = bytes_sent
+     • egress-bytes         = bytes_sent, source=alb
+     • connection-secs      = duration_ms / 1000
   Each event carries dimensions including project_name.
 end note
-VEC -> BG : POST /v1/usage/events:batchIngest\n[4 CloudEvents, JSON body]
+VEC -> BG : POST /v1/usage/events:batchIngest\n[5 CloudEvents, JSON body]
 
 @enduml

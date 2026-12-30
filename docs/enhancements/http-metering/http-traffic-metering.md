@@ -118,6 +118,40 @@ We define four billing metrics for `HTTPRoute` resources:
 | Ingress bytes | `networking.datumapis.com/gateway/ingress-bytes` | `By` | Delta |
 | Connection seconds | `networking.datumapis.com/gateway/connection-seconds` | `s` | Delta |
 
+#### Egress data
+
+Our price list sells egress data as all traffic that leaves our network for the
+internet, with a free monthly allowance and then tiered per-GB rates. Billing
+works out tiers per meter, so every source of internet egress has to feed one
+meter. A second egress meter would mean a second free allowance and tiers that
+start again.
+
+That meter is `networking.datumapis.com/egress-bytes` ("Egress data", `By`,
+Delta, summed over the billing period). Each event carries a `source` dimension
+saying where the traffic left the network:
+
+| Source | `source` | Status |
+|--------|----------|--------|
+| Load balancer (ALB) | `alb` | Emitted, same bytes as `gateway/egress-bytes` |
+| Compute instances | `instance` | Planned |
+| Galactic VPC | `vpc` | Planned |
+| Tunnels | `tunnel` | Planned |
+
+A source that isn't the load balancer adds its own monitored resource type to
+the meter when it starts emitting. The ALB's events also carry the HTTPRoute
+dimensions below, so ALB egress still breaks down by route; other sources leave
+them out.
+
+The `networking-egress-v1` price applies its tiers with no `match`, so they
+count over a project's total egress across every `source`, and spend still
+breaks down by source.
+
+`networking.datumapis.com/gateway/egress-bytes` and its price
+`networking-alb-egress-v1` stay, and the collector keeps emitting both, until
+every Offer that references the old price has moved to the new one. The old
+meter is marked `Deprecated` in the meantime. Tracked in
+[#1108](https://github.com/datum-cloud/network-services-operator/issues/1108).
+
 #### Dimensions
 
 Each metric will record the following dimensions:
@@ -128,6 +162,9 @@ Each metric will record the following dimensions:
 - `httproute_name`: The `HTTPRoute` resource name.
 - `httproute_namespace`: The `HTTPRoute` namespace.
 - `project_name`: Human-readable name of the project that owns the route (see [Surfacing Signals from the Edge](#surfacing-signals-from-the-edge)).
+
+`networking.datumapis.com/egress-bytes` also records `source`, which is `alb`
+for events from the load balancer.
 
 ---
 
@@ -172,10 +209,10 @@ components collaborate at the edge:
 
 3. **Vector billing collector.** The `billing-usage-collector-vector` VRL
    transform reads the `project_name` field from each parsed access log line
-   and adds it as a dimension on all four emitted CloudEvents (requests,
-   ingress-bytes, egress-bytes, connection-seconds). An absent or Envoy-default
-   `"-"` value is normalized to an empty string so unmatched routes do not
-   pollute the dimension.
+   and adds it as a dimension on every emitted CloudEvent (requests,
+   ingress-bytes, gateway egress-bytes, egress-bytes, connection-seconds). An
+   absent or Envoy-default `"-"` value is normalized to an empty string so
+   unmatched routes do not pollute the dimension.
 
 This keeps the entire signal path — xDS route enrichment, log emission,
 parsing, and CloudEvent forwarding — co-located on the edge cluster.
@@ -421,6 +458,7 @@ The following decisions are tracked for the implementation of this enhancement:
 ## Implementation History
 
 - **2026-06-10:** Refactored design brief into standard enhancement proposal, reframing the goal around HTTP Traffic Metering and adding C4 and sequence diagrams.
+- **2026-12-30:** Added `networking.datumapis.com/egress-bytes` with a `source` dimension, one meter for all internet egress, fed by the ALB first ([#1108](https://github.com/datum-cloud/network-services-operator/issues/1108)).
 
 ---
 

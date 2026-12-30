@@ -92,7 +92,7 @@ spec:
                     containers:
                       - name: mock-billing-gateway
                         image: python:3.11-alpine
-                        command: ["python", "-c", "import socket; s=socket.socket(); s.bind(('0.0.0.0', 8080)); s.listen(5); print('Started');\nwhile True:\n conn, addr = s.accept(); req = conn.recv(4096); print(req.decode('utf-8', errors='ignore'), flush=True); conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n'); conn.close()"]
+                        command: ["python", "-c", "import socket; s=socket.socket(); s.bind(('0.0.0.0', 8080)); s.listen(5); print('Started');\nwhile True:\n conn, addr = s.accept(); req = conn.recv(65536); print(req.decode('utf-8', errors='ignore'), flush=True); conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n'); conn.close()"]
                         resources:
                           requests:
                             cpu: 10m
@@ -472,8 +472,8 @@ spec:
               # automatically -- the test does NOT forward it manually. This is
               # the same file-based ingestion path as the production gateway.
               #
-              # A single access log line is expected to produce FOUR CloudEvents,
-              # one per usage dimension, all sharing the same subject
+              # A single access log line is expected to produce FIVE CloudEvents,
+              # one per meter, all sharing the same subject
               # ("projects/<project-control-plane-namespace-uid>"):
               #
               #   type                                              value
@@ -481,6 +481,7 @@ spec:
               #   networking.datumapis.com/gateway/requests         "1"
               #   networking.datumapis.com/gateway/ingress-bytes     bytes_received ("11")
               #   networking.datumapis.com/gateway/egress-bytes      bytes_sent
+              #   networking.datumapis.com/egress-bytes              bytes_sent, source "alb"
               #   networking.datumapis.com/gateway/connection-seconds duration_ms / 1000
               #
               # Every CloudEvent also carries a "dimensions" object that must include
@@ -533,12 +534,12 @@ spec:
               # stdout via its File sink (env shared EnvoyProxy, path: /dev/stdout).
               # The node-local Vector agent tails the Envoy container log file via
               # its kubernetes_logs source, and Vector's VRL transform parses it
-              # and emits the four CloudEvents to the mock-billing-gateway sink, so
+              # and emits the five CloudEvents to the mock-billing-gateway sink, so
               # there is nothing to POST here -- we just poll for the result.
 
               # --- STEP 4: verify the CloudEvents the mock billing gateway received
               # Poll the mock gateway's request log (Vector may take a moment to
-              # flush) and assert that, for our subject, all four event types are
+              # flush) and assert that, for our subject, all five event types are
               # present with the expected values AND the correct project_name
               # dimension. Give up after the deadline and dump diagnostics.
               DEADLINE=$(($(date +%s) + 30))
@@ -559,7 +560,7 @@ spec:
                     # rejected in 'diagnostics' for failure output.
                     diagnostics.clear()
                     # Group events by subject (projects/<uid>); a valid run has all
-                    # four event types under one subject.
+                    # five event types under one subject.
                     by_subject = {}
                     for e in events:
                         subj = e.get('subject', '')
@@ -569,16 +570,18 @@ spec:
                         return False
                     for subj, subj_events in by_subject.items():
                         # Index this subject's events by type so we can assert each
-                        # of the four expected usage events exists exactly once.
+                        # of the five expected usage events exists exactly once.
                         types = {e.get('type'): e for e in subj_events}
                         req = types.get('networking.datumapis.com/gateway/requests')
                         ingress = types.get('networking.datumapis.com/gateway/ingress-bytes')
                         egress = types.get('networking.datumapis.com/gateway/egress-bytes')
+                        internet_egress = types.get('networking.datumapis.com/egress-bytes')
                         conn = types.get('networking.datumapis.com/gateway/connection-seconds')
                         missing = []
                         if not req: missing.append('requests')
                         if not ingress: missing.append('ingress-bytes')
-                        if not egress: missing.append('egress-bytes')
+                        if not egress: missing.append('gateway/egress-bytes')
+                        if not internet_egress: missing.append('egress-bytes')
                         if not conn: missing.append('connection-seconds')
                         if missing:
                             diagnostics.append(f\"Subject '{subj}': missing event types {missing} (found: {list(types.keys())})\")
@@ -600,6 +603,17 @@ spec:
                                 continue
                         except Exception as ex:
                             diagnostics.append(f\"Subject '{subj}': egress value '{e_val}' could not be parsed as float: {ex}\")
+                            continue
+                        ie_val = internet_egress['data'].get('value')
+                        if ie_val != e_val:
+                            diagnostics.append(f\"Subject '{subj}': egress-bytes value expected '{e_val}' (same as gateway/egress-bytes), got '{ie_val}'\")
+                            continue
+                        ie_source = internet_egress['data'].get('dimensions', {}).get('source')
+                        if ie_source != 'alb':
+                            diagnostics.append(f\"Subject '{subj}': egress-bytes source dimension expected 'alb', got '{ie_source}'\")
+                            continue
+                        if internet_egress.get('id') == egress.get('id'):
+                            diagnostics.append(f\"Subject '{subj}': egress-bytes and gateway/egress-bytes share event id '{egress.get('id')}'\")
                             continue
                         try:
                             c_val_f = float(c_val)
@@ -656,9 +670,9 @@ spec:
                 sys.exit(0 if found else 1)
                 "
                 
-                # Verify request count, ingress-bytes, egress-bytes, and connection-seconds CloudEvents using python
+                # Verify request count, ingress-bytes, both egress-bytes, and connection-seconds CloudEvents using python
                 if echo "$MOCK_LOGS" | python3 -c "import sys, textwrap; exec(textwrap.dedent(sys.argv[1]))" "$PYTHON_VERIFY"; then
-                  echo "SUCCESS: mock-billing-gateway received correct requests (1), ingress (11), egress ($BYTES_SENT), connection-seconds (equivalent to $DURATION_MS ms) and project_name ($PROJECT_NAME) CloudEvents!"
+                  echo "SUCCESS: mock-billing-gateway received correct requests (1), ingress (11), egress ($BYTES_SENT, also as egress-bytes with source alb), connection-seconds (equivalent to $DURATION_MS ms) and project_name ($PROJECT_NAME) CloudEvents!"
                   exit 0
                 fi
                 sleep 2

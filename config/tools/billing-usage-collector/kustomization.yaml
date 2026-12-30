@@ -154,6 +154,14 @@ helmCharts:
                 egress_event.type = "networking.datumapis.com/gateway/egress-bytes"
                 egress_event.data.value = to_string(bytes_sent)
                 events = push(events, egress_event)
+
+                uuid_clean_internet_egress = md5(req_id + "-internet-egress")
+                ulid_internet_egress = "0" + upcase(slice(uuid_clean_internet_egress, 1, 26) ?? "")
+                internet_egress_event = egress_event
+                internet_egress_event.id = ulid_internet_egress
+                internet_egress_event.type = "networking.datumapis.com/egress-bytes"
+                internet_egress_event.data.dimensions.source = "alb"
+                events = push(events, internet_egress_event)
               }
 
               if bytes_received > 0 {

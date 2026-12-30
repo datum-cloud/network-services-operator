@@ -101,7 +101,7 @@ func enqueueSecurityPoliciesForSecret(
 				Version: securityPolicyGVK.Version,
 				Kind:    securityPolicyGVK.Kind + "List",
 			})
-			if err := cl.GetClient().List(ctx, list, client.InNamespace(secret.GetNamespace())); err != nil {
+			if err := cl.GetCache().List(ctx, list, client.InNamespace(secret.GetNamespace())); err != nil {
 				log.FromContext(ctx).Error(err, "failed to list SecurityPolicies for Secret", jsonKeyNamespace, secret.GetNamespace(), jsonKeyName, secret.GetName())
 				return nil
 			}

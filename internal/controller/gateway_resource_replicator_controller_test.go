@@ -963,7 +963,7 @@ type replicatorFakeCluster struct {
 
 func (f *replicatorFakeCluster) GetHTTPClient() *http.Client          { return &http.Client{} }
 func (f *replicatorFakeCluster) GetConfig() *rest.Config              { return &rest.Config{} }
-func (f *replicatorFakeCluster) GetCache() cache.Cache                { return nil }
+func (f *replicatorFakeCluster) GetCache() cache.Cache                { return &replicatorFakeCache{c: f.c} }
 func (f *replicatorFakeCluster) GetScheme() *runtime.Scheme           { return f.scheme }
 func (f *replicatorFakeCluster) GetClient() client.Client             { return f.c }
 func (f *replicatorFakeCluster) GetFieldIndexer() client.FieldIndexer { return nil }
@@ -974,6 +974,15 @@ func (f *replicatorFakeCluster) GetEventRecorder(string) recorder.EventRecorder 
 func (f *replicatorFakeCluster) GetRESTMapper() meta.RESTMapper                 { return nil }
 func (f *replicatorFakeCluster) GetAPIReader() client.Reader                    { return f.c }
 func (f *replicatorFakeCluster) Start(context.Context) error                    { return nil }
+
+type replicatorFakeCache struct {
+	cache.Cache
+	c client.Client
+}
+
+func (f *replicatorFakeCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return f.c.List(ctx, list, opts...)
+}
 
 type replicatorFakeManager struct {
 	mcmanager.Manager

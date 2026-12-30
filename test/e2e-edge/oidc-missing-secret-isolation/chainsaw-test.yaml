@@ -14,9 +14,10 @@
 #   2. The same holds after the shared proxy restarts and pulls its
 #      configuration cold. A running proxy keeps its last good configuration, so
 #      only a restart shows a listener that Envoy refuses.
-#   3. The Secrets come, and nothing else changes. Each policy is Accepted and
-#      each route asks for a login. Basic auth and API key serve a good login. The
-#      environment has no identity provider, so OIDC stops at the redirect to it.
+#   3. The Secrets come one by one, and nothing else changes. Each policy is
+#      Accepted and each route asks for a login. Basic auth and API key serve a
+#      good login. The environment has no identity provider, so OIDC stops at the
+#      redirect to it.
 #
 # This is also the Envoy Gateway upgrade gate. On v1.8.x, a missing OIDC Secret
 # makes Envoy refuse the whole listener (envoyproxy/gateway#6123), and case 2
@@ -630,13 +631,19 @@ spec:
               kubectl -n datum-downstream-gateway logs -l gateway.envoyproxy.io/owning-gatewayclass=$OWNING_GC -c envoy --tail=200
 
     # ---- 3: the Secrets come, and nothing else changes ----
-    - name: 3 - The Secrets come, and each policy is Accepted
+    - name: 3 - Each Secret comes alone, and its policy is Accepted
       try:
         - create:
             bindings:
               - name: secretName
                 value: login-basic-auth
             file: ../_fixtures/basic-auth-secret.yaml
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: proxyName
+                value: login-basic-auth
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
         - create:
             resource:
               apiVersion: v1
@@ -645,6 +652,12 @@ spec:
                 name: login-api-key
               stringData:
                 e2e: e2e-key
+        - assert:
+            timeout: 120s
+            bindings:
+              - name: proxyName
+                value: login-api-key
+            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
         - create:
             resource:
               apiVersion: v1
@@ -653,18 +666,6 @@ spec:
                 name: login-oidc
               stringData:
                 client-secret: e2e-client-secret
-        - assert:
-            timeout: 120s
-            bindings:
-              - name: proxyName
-                value: login-basic-auth
-            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
-        - assert:
-            timeout: 120s
-            bindings:
-              - name: proxyName
-                value: login-api-key
-            file: ../_fixtures/basic-auth-securitypolicy-accepted.yaml
         - assert:
             timeout: 120s
             bindings:

@@ -52,9 +52,10 @@ up anywhere.
   on a best-effort basis, so a load balancer with none is common and no
   condition anywhere says so. `alb_diagnose` reports it under `protection`.
   Mention it, but never above an actual outage.
-- **Basic auth half-installed.** A security policy without its secret, or the
-  reverse, makes requests fail in a way no condition explains. If auth was
-  recently changed and nothing else fits, check both are there.
+- **Basic auth half-installed.** A security policy without its secret makes
+  requests fail with a 500. `alb_diagnose` does not report it, but the policy's
+  status names the missing secret, and `alb_get` shows it under `basicAuth`. The
+  fix is to create that secret; nothing else has to change.
 
 ## What to say
 

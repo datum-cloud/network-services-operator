@@ -401,19 +401,6 @@ func (r *GatewayResourceReplicatorReconciler) ensureDownstreamResource(
 			syncOutcome = syncOutcomeError
 			return ctrl.Result{}, err
 		}
-
-		missing, err := r.missingDownstreamSecrets(ctx, upstreamObj, downstreamStrategy)
-		if err != nil {
-			syncOutcome = syncOutcomeError
-			return ctrl.Result{}, err
-		}
-		if len(missing) > 0 {
-			if err := r.holdSecurityPolicy(ctx, resource, upstreamClient, upstreamObj, missing); err != nil {
-				syncOutcome = syncOutcomeError
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
-		}
 	}
 
 	decision, upstreamErr, verifyErr := r.annotationsVerified(ctx, resource, upstreamClient, upstreamObj)

@@ -68,3 +68,33 @@ spec:
         - rate: "0.03"
   tax:
     code: txcd_10101000
+---
+# Replaces networking-egress-v1, which counted a GB as 2^30 bytes. Prices are
+# immutable, so v1 stays for the Offers already on it.
+apiVersion: billing.miloapis.com/v1alpha1
+kind: ServicePricing
+metadata:
+  name: networking-egress-v2
+  namespace: milo-system
+spec:
+  chargeType: Usage
+  serviceRef: networking.datumapis.com
+  currency: USD
+  displayName: Egress data
+  sku: XFER-EGRESS
+  metric: networking.datumapis.com/egress-bytes
+  pricingUnit: GB
+  unitConversion:
+    meterUnitsPerPricingUnit: "1000000000"
+    description: Egress is metered in bytes and priced per GB; 1 GB = 1,000,000,000 bytes and 1 TB = 1,000 GB.
+  rates:
+    - tiered:
+        - upTo: "200"
+          rate: "0"
+        - upTo: "10000"
+          rate: "0.05"
+        - upTo: "150000"
+          rate: "0.04"
+        - rate: "0.03"
+  tax:
+    code: txcd_10101000

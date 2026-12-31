@@ -22,34 +22,67 @@ import (
 	"go.datum.net/network-services-operator/internal/cmd/alb/plugincli"
 )
 
-func findTPPForProxy(ctx context.Context, c client.Client, proxyName string) (*networkingv1alpha.TrafficProtectionPolicy, error) {
+func listTPPs(ctx context.Context, c client.Client) ([]networkingv1alpha.TrafficProtectionPolicy, error) {
 	var list networkingv1alpha.TrafficProtectionPolicyList
 	if err := c.List(ctx, &list, client.InNamespace(util.ResourceNamespace)); err != nil {
 		return nil, util.ClassifyError(fmt.Errorf("listing traffic protection policies: %w", err))
 	}
-	for i := range list.Items {
-		if spec.TPPTargetsProxy(&list.Items[i], proxyName) {
-			return &list.Items[i], nil
-		}
-	}
-	return nil, nil
+	return list.Items, nil
 }
 
-func tppModeByProxy(ctx context.Context, c client.Client) map[string]string {
-	modes := map[string]string{}
-	var list networkingv1alpha.TrafficProtectionPolicyList
-	if err := c.List(ctx, &list, client.InNamespace(util.ResourceNamespace)); err != nil {
-		return modes
+func resolveProtection(ctx context.Context, c client.Client, proxy *networkingv1alpha.HTTPProxy) (spec.Protection, error) {
+	policies, err := listTPPs(ctx, c)
+	if err != nil {
+		return spec.Protection{}, err
 	}
-	for i := range list.Items {
-		policy := &list.Items[i]
-		for _, ref := range policy.Spec.TargetRefs {
-			if strings.EqualFold(string(ref.Kind), "Gateway") {
-				modes[string(ref.Name)] = spec.TPPMode(policy)
-			}
+	return spec.ResolveProtection(proxy, policies), nil
+}
+
+func tppSummaryByProxy(ctx context.Context, c client.Client, proxies []networkingv1alpha.HTTPProxy) map[string]string {
+	summaries := map[string]string{}
+	policies, err := listTPPs(ctx, c)
+	if err != nil {
+		return summaries
+	}
+	for i := range proxies {
+		summaries[proxies[i].Name] = spec.ResolveProtection(&proxies[i], policies).Summary()
+	}
+	return summaries
+}
+
+func detachTPPs(ctx context.Context, c client.Client, proxyName string, dryRun bool) ([]string, error) {
+	policies, err := listTPPs(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var done []string
+	for i := range policies {
+		policy := &policies[i]
+		if !spec.TPPTargetsProxy(policy, proxyName) {
+			continue
 		}
+		others := spec.TPPOtherTargets(policy, proxyName)
+		if len(others) == 0 {
+			if err := deleteIfExists(ctx, c, policy, dryRun); err != nil {
+				return done, util.ClassifyError(fmt.Errorf("deleting traffic protection policy %q: %w", policy.Name, err))
+			}
+			done = append(done, fmt.Sprintf("Deleted traffic protection policy %q.", policy.Name))
+			continue
+		}
+		if err := patchTPP(ctx, c, policy, spec.TPPWithoutProxy(policy, proxyName), dryRun); err != nil {
+			return done, util.ClassifyError(fmt.Errorf("detaching traffic protection policy %q: %w", policy.Name, err))
+		}
+		done = append(done, fmt.Sprintf("Detached traffic protection policy %q; it still protects %s.", policy.Name, strings.Join(others, ", ")))
 	}
-	return modes
+	return done, nil
+}
+
+func protectionByRule(p spec.Protection) string {
+	var b strings.Builder
+	for _, r := range p.Rules {
+		_, _ = fmt.Fprintf(&b, "  %s: %s\n", r.Rule, r.Detail())
+	}
+	return b.String()
 }
 
 func getSecurityPolicy(ctx context.Context, c client.Client, name string) (*envoygatewayv1alpha1.SecurityPolicy, error) {

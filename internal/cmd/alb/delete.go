@@ -73,12 +73,9 @@ func runDelete(cmd *cobra.Command, args []string) error {
 		return util.ClassifyError(fmt.Errorf("deleting application load balancer %q: %w", name, err))
 	}
 
-	if tpp, err := findTPPForProxy(ctx, c, name); err != nil {
+	detached, err := detachTPPs(ctx, c, name, dryRun)
+	if err != nil {
 		return err
-	} else if tpp != nil {
-		if err := deleteIfExists(ctx, c, tpp, dryRun); err != nil {
-			return util.ClassifyError(fmt.Errorf("deleting traffic protection for %q: %w", name, err))
-		}
 	}
 
 	secpol := &envoygatewayv1alpha1.SecurityPolicy{
@@ -98,6 +95,9 @@ func runDelete(cmd *cobra.Command, args []string) error {
 	if dryRun {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Application load balancer %q validated for deletion.\n", name)
 		return nil
+	}
+	for _, line := range detached {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), line)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Application load balancer %q deleted.\n", name)
 	return nil

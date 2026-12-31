@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	networkingv1alpha "go.datum.net/network-services-operator/api/v1alpha"
 )
@@ -269,6 +271,67 @@ func TestNoProtectionIsSurfaced(t *testing.T) {
 	assert.True(t, d2.Protection.Attached)
 	assert.Equal(t, "Enforce", d2.Protection.Mode)
 	assert.NotContains(t, strings.Join(d2.NextSteps, " "), "Nothing is inspecting traffic")
+}
+
+func routeTPPFor(name, mode, route, rule string) networkingv1alpha.TrafficProtectionPolicy {
+	p := tppFor(name, mode)
+	p.Spec.TargetRefs[0].Kind = "HTTPRoute"
+	p.Spec.TargetRefs[0].Name = gatewayv1.ObjectName(route)
+	if rule != "" {
+		p.Spec.TargetRefs[0].SectionName = ptr.To(gatewayv1.SectionName(rule))
+	}
+	return p
+}
+
+func TestProtectionReportsTheRoutePolicyTheEdgeApplies(t *testing.T) {
+	gateway := tppFor("my-app", "Observe")
+	gateway.CreationTimestamp = ago(time.Hour)
+	r := &fakeReader{
+		proxies: []networkingv1alpha.HTTPProxy{healthyProxy()},
+		policies: []networkingv1alpha.TrafficProtectionPolicy{
+			gateway,
+			routeTPPFor("edge-waf", "Enforce", "my-app", ""),
+			routeTPPFor("other-waf", "Enforce", "other-app", ""),
+		},
+	}
+	d := diagnose(t, r)
+
+	assert.True(t, d.Protection.Attached)
+	assert.False(t, d.Protection.Mixed)
+	assert.Equal(t, "edge-waf", d.Protection.Policy)
+	assert.Equal(t, "Enforce", d.Protection.Mode)
+
+	p := healthyProxy()
+	v := buildView(context.Background(), r, "default", &p, testNow)
+	assert.Equal(t, "edge-waf", v.Protection.Policy)
+}
+
+func TestProtectionOnSomeRulesIsReportedPerRule(t *testing.T) {
+	p := healthyProxy()
+	for _, name := range []string{"api", "web"} {
+		p.Spec.Rules = append(p.Spec.Rules, networkingv1alpha.HTTPProxyRule{
+			Name:     ptr.To(gatewayv1.SectionName(name)),
+			Backends: []networkingv1alpha.HTTPProxyRuleBackend{{Endpoint: "https://origin.example.com"}},
+		})
+	}
+
+	r := &fakeReader{
+		proxies:  []networkingv1alpha.HTTPProxy{p},
+		policies: []networkingv1alpha.TrafficProtectionPolicy{routeTPPFor("api-waf", "Observe", "my-app", "api")},
+	}
+	d := diagnose(t, r)
+
+	assert.True(t, d.Protection.Attached)
+	assert.True(t, d.Protection.Mixed)
+	assert.Empty(t, d.Protection.Policy)
+	assert.Equal(t, []ProtectionRuleView{
+		{Rule: "api", Policy: "api-waf", Mode: "Observe"},
+		{Rule: "web"},
+	}, d.Protection.Rules)
+	assert.Equal(t, []string{"web"}, d.Protection.Unprotected)
+	next := strings.Join(d.NextSteps, " ")
+	assert.NotContains(t, next, "Nothing is inspecting traffic to this load balancer")
+	assert.Contains(t, next, "Nothing is inspecting traffic to web.")
 }
 
 // TestEpochTimestampDoesNotStallAFreshLoadBalancer pins the sentinel guard

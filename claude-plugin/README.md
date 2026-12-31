@@ -74,7 +74,6 @@ registration so only the base plugin's copy runs.
 |---|---|
 | `alb` | `datumctl alb`: load balancers end to end, and advanced Envoy Gateway policies |
 | `httproute` | HTTPRoute matching, splitting, redirects, rewrites and mirroring |
-| `client-traffic` | ClientTrafficPolicy: TLS, mTLS, HTTP/2 and HTTP/3, timeouts, client IP |
 | `domains` | Domain resources and their verification |
 | `networks` | `datumctl network`: networks and network services |
 

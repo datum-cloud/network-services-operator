@@ -333,7 +333,8 @@ datumctl apply -f header-injection.yaml --project my-project
 - A `RequestRedirect` filter returns a redirect response directly to the client — combine it with an empty `backendRefs` list (no backend needed for redirect-only rules)
 - Use `sectionName` in `spec.parentRefs[]` to bind a route to a specific listener when a Gateway has both HTTP and HTTPS listeners; binding only to `http` is the standard pattern for redirect routes
 - `gateway.networking.k8s.io/v1` is stable GA — unlike the `gateway.envoyproxy.io` policy CRDs it is not subject to breaking alpha changes
-- Policy attachments from the alb skill (`SecurityPolicy`, `BackendTrafficPolicy`, `TrafficProtectionPolicy`) reference `HTTPRoute` resources by name via `targetRefs` — create the HTTPRoute first before attaching policies
+- A policy from the alb skill (`SecurityPolicy`, `BackendTrafficPolicy`, `TrafficProtectionPolicy`) for an HTTPRoute you wrote yourself references that route by name via `targetRefs`, so create the route first
+- For an Application Load Balancer, attach these policies to its `Gateway`, which has the load balancer's name. A `BackendTrafficPolicy` on the load balancer's own HTTPRoute is refused. A `SecurityPolicy` or `TrafficProtectionPolicy` can instead target that HTTPRoute, or one of its rules with `sectionName`
 - This skill is for HTTPRoutes you write yourself. An Application Load Balancer's HTTPRoute is generated from its `HTTPProxy` and rewritten on every change, so edits to it, `timeouts` included, are reverted. Set a load balancer's response limit with `timeouts.request` on the `HTTPProxy` rule instead, as the [alb skill](../alb/SKILL.md) describes
 - Run `datumctl diff -f` before `apply` for any changes
 - `--dry-run=server` validates the manifest against the API before committing
@@ -344,5 +345,4 @@ datumctl apply -f header-injection.yaml --project my-project
 - [Datum Cloud Application Load Balancer documentation](https://www.datum.net/docs/alb/overview.md)
 - [Kubernetes Gateway API HTTPRoute reference](https://gateway-api.sigs.k8s.io/reference/spec/#gateway.networking.k8s.io/v1.HTTPRoute)
 - [Gateway API traffic management tasks](https://gateway-api.sigs.k8s.io/guides/traffic-splitting/)
-- [alb skill](../alb/SKILL.md) — WAF, JWT auth, rate limiting, and circuit breaker policies that attach to HTTPRoute via `targetRefs`
-- [client-traffic skill](../client-traffic/SKILL.md) — TLS termination, HTTP/3, and connection settings that attach to the parent Gateway
+- [alb skill](../alb/SKILL.md) — WAF, JWT auth, rate limiting, and circuit breaker policies for a load balancer, attached to its Gateway or, for WAF and auth, to its route

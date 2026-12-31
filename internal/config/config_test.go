@@ -665,6 +665,7 @@ gateway:
       initialConnectionWindowSize: 16Mi
     http3: {}
     alpnProtocols: [h2, http/1.1]
+    ecdhCurves: [X25519MLKEM768, X25519, P-256]
 `)
 	var cfg NetworkServicesOperator
 	decodeInto(t, data, &cfg)
@@ -685,6 +686,10 @@ gateway:
 	want := []envoygatewayv1alpha1.ALPNProtocol{"h2", "http/1.1"}
 	if !slices.Equal(traffic.ALPNProtocols, want) {
 		t.Errorf("expected alpnProtocols %v, got %v", want, traffic.ALPNProtocols)
+	}
+	wantCurves := []string{"X25519MLKEM768", "X25519", "P-256"}
+	if !slices.Equal(traffic.ECDHCurves, wantCurves) {
+		t.Errorf("expected ecdhCurves %v in order, got %v", wantCurves, traffic.ECDHCurves)
 	}
 }
 
@@ -724,6 +729,42 @@ func TestGatewayConfig_ValidateALPNProtocols(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &NetworkServicesOperator{Gateway: GatewayConfig{DownstreamClientTraffic: DownstreamClientTrafficConfig{
 				ALPNProtocols: tt.alpn,
+			}}}
+			err := cfg.Validate()
+			if tt.wantSub == "" && err != nil {
+				t.Fatalf("expected nil, got %v", err)
+			}
+			if tt.wantSub != "" && (err == nil || !strings.Contains(err.Error(), tt.wantSub)) {
+				t.Fatalf("expected an error containing %q, got %v", tt.wantSub, err)
+			}
+		})
+	}
+}
+
+// ECDH curves alone are enough to write a policy.
+func TestDownstreamClientTrafficECDHCurvesIsEmpty(t *testing.T) {
+	if (DownstreamClientTrafficConfig{ECDHCurves: []string{"X25519MLKEM768", "X25519"}}).IsEmpty() {
+		t.Error("expected listed ECDH curves to write a policy")
+	}
+}
+
+// A curve Envoy does not know is refused at start: Envoy would refuse every
+// tenant's HTTPS listener that carries it.
+func TestGatewayConfig_ValidateECDHCurves(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		curves  []string
+		wantSub string
+	}{
+		{name: "hybrid first, then classical", curves: []string{"X25519MLKEM768", "X25519", "P-256"}},
+		{name: "every known curve", curves: []string{"X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"}},
+		{name: "a lowercase name", curves: []string{"x25519mlkem768", "X25519"}, wantSub: `"x25519mlkem768"`},
+		{name: "an OpenSSL alias", curves: []string{"prime256v1"}, wantSub: `"prime256v1"`},
+		{name: "a repeat", curves: []string{"X25519", "X25519"}, wantSub: "twice"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &NetworkServicesOperator{Gateway: GatewayConfig{DownstreamClientTraffic: DownstreamClientTrafficConfig{
+				ECDHCurves: tt.curves,
 			}}}
 			err := cfg.Validate()
 			if tt.wantSub == "" && err != nil {

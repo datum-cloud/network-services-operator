@@ -142,9 +142,10 @@ the meter when it starts emitting. The ALB's events also carry the HTTPRoute
 dimensions below, so ALB egress still breaks down by route; other sources leave
 them out.
 
-The `networking-egress-v1` price applies its tiers with no `match`, so they
-count over a project's total egress across every `source`, and spend still
-breaks down by source.
+The egress price (`networking-egress-*`) applies its tiers with no `match`, so
+they count over a project's total egress across every `source`, and spend still
+breaks down by source. It is per decimal GB: 1 GB is 1,000,000,000 bytes and
+1 TB is 1,000 GB.
 
 `networking.datumapis.com/gateway/egress-bytes` and its price
 `networking-alb-egress-v1` stay, and the collector keeps emitting both, until

@@ -54,6 +54,12 @@ no cluster name appears in a script. To drain a cluster, remove that label
 from its hub `Cluster` object. `task test-federation-interpreters` runs every
 script against fixtures in Karmada's own Lua VM.
 
+`interpreters/aggregate.lua` holds the status helpers shared by all six blocks.
+`interpreters/keyed.lua` holds the parent and ancestor helpers shared by four
+blocks. The files in `interpreters/blocks/` define the resource-specific Lua.
+Run `task generate-federation-interpreters` after a change to any source.
+The test task checks the committed YAML before it runs the Lua fixtures.
+
 Not here: the per-location policies that deliver a cell its own identity. Every
 resource in the policy above goes to *every* labelled edge cluster, and a
 location must reach exactly the one cell that serves it. Karmada has no

@@ -1,0 +1,79 @@
+apiVersion: config.karmada.io/v1alpha1
+kind: ResourceInterpreterCustomization
+metadata:
+  name: gateway.networking.k8s.io-gateway
+spec:
+  target:
+    apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+  customizations:
+    statusAggregation:
+      luaScript: |
+        {{AGGREGATE_LUA}}
+        function AggregateStatus(desiredObj, statusItems)
+          if statusItems == nil or #statusItems == 0 then
+            return desiredObj
+          end
+          if desiredObj.status == nil then
+            desiredObj.status = {}
+          end
+          desiredObj.status.conditions = aggregateConditions(statusItems, function(s)
+            return s.conditions
+          end, desiredObj.status.conditions)
+
+          local function listenerNamed(s, name)
+            if s.listeners == nil then
+              return nil
+            end
+            for _, l in ipairs(s.listeners) do
+              if l.name == name then
+                return l
+              end
+            end
+            return nil
+          end
+
+          local names, seen, listeners = {}, {}, {}
+          for _, it in ipairs(statusItems) do
+            if it.status ~= nil and it.status.listeners ~= nil then
+              for _, l in ipairs(it.status.listeners) do
+                if l.name ~= nil and not seen[l.name] then
+                  seen[l.name] = true
+                  names[#names + 1] = l.name
+                end
+              end
+            end
+          end
+          for _, name in ipairs(names) do
+            local base = firstWith(statusItems, function(s)
+              return listenerNamed(s, name)
+            end)
+            local before = listenerNamed(desiredObj.status, name) or {}
+            listeners[#listeners + 1] = {
+              name = name,
+              supportedKinds = base.supportedKinds,
+              attachedRoutes = base.attachedRoutes,
+              conditions = aggregateConditions(statusItems, function(s)
+                local l = listenerNamed(s, name)
+                if l == nil then
+                  return nil
+                end
+                return l.conditions
+              end, before.conditions),
+            }
+          end
+          if #listeners > 0 then
+            desiredObj.status.listeners = listeners
+          end
+
+          local addresses = firstWith(statusItems, function(s)
+            if s.addresses ~= nil and #s.addresses > 0 then
+              return s.addresses
+            end
+            return nil
+          end)
+          if addresses ~= nil then
+            desiredObj.status.addresses = addresses
+          end
+          return desiredObj
+        end

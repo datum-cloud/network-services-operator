@@ -733,6 +733,9 @@ func (r *NetworkLoadBalancerReconciler) report(
 	lb.Status.AddressRequests = requestStatuses
 	setLoadBalancerCondition(&lb.Status.Conditions, lb.Generation, networkingv1alpha.NetworkLoadBalancerAllocated,
 		status, reason, message)
+	if status != metav1.ConditionTrue {
+		retireStaleAddressAllocations(lb, reason, message)
+	}
 	for _, conditionType := range []string{networkingv1alpha.NetworkLoadBalancerProgrammed, networkingv1alpha.NetworkLoadBalancerReady} {
 		switch {
 		case status != metav1.ConditionTrue:
@@ -754,6 +757,19 @@ func (r *NetworkLoadBalancerReconciler) report(
 		return ctrl.Result{}, fmt.Errorf("update load balancer status: %w", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+func retireStaleAddressAllocations(lb *networkingv1alpha.NetworkLoadBalancer, reason, message string) {
+	for i := range lb.Status.Endpoints {
+		for j := range lb.Status.Endpoints[i].Addresses {
+			address := &lb.Status.Endpoints[i].Addresses[j]
+			allocated := apimeta.FindStatusCondition(address.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated)
+			if allocated != nil && allocated.Status == metav1.ConditionTrue && allocated.ObservedGeneration != lb.Generation {
+				setLoadBalancerCondition(&address.Conditions, lb.Generation, networkingv1alpha.NetworkLoadBalancerAllocated,
+					metav1.ConditionFalse, reason, message)
+			}
+		}
+	}
 }
 
 func addressIdentityChanged(before, after []networkingv1alpha.NetworkLoadBalancerEndpointStatus) bool {

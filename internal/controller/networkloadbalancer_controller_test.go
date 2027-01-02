@@ -163,6 +163,31 @@ func TestNetworkLoadBalancerRejectsIPv4WithoutIPv4Class(t *testing.T) {
 	require.Empty(t, s.claims())
 }
 
+func TestNetworkLoadBalancerStopsConfirmingAddressesWhenReportingFailure(t *testing.T) {
+	s := newLoadBalancerAllocationScenario(t)
+	s.reconcile()
+	for i, claim := range s.claims() {
+		claim.Status.AllocatedCIDR = fmt.Sprintf("2001:db8::%x/128", i+1)
+		require.NoError(t, s.ipam.Status().Update(s.ctx, &claim))
+	}
+	lb := s.reconcile()
+	require.True(t, apimeta.IsStatusConditionTrue(lb.Status.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated))
+
+	edited := *lb.DeepCopy()
+	edited.Generation++
+	edited.Spec.Exposure.Addresses[1].Families = []networkingv1alpha.IPFamily{networkingv1alpha.IPv4Protocol}
+	require.NoError(t, s.client.Update(s.ctx, &edited))
+	lb = s.reconcile()
+
+	require.Equal(t, "UnsupportedCapability", apimeta.FindStatusCondition(lb.Status.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated).Reason)
+	require.NotEmpty(t, lb.Status.Endpoints)
+	for _, endpoint := range lb.Status.Endpoints {
+		for _, address := range endpoint.Addresses {
+			require.False(t, apimeta.IsStatusConditionTrue(address.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated))
+		}
+	}
+}
+
 func TestNetworkLoadBalancerHoldsDualStackAddresses(t *testing.T) {
 	s := newLoadBalancerAllocationScenario(t)
 	s.control.PublicIPv4Class = "public-v4"

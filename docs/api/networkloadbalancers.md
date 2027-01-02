@@ -471,7 +471,10 @@ and announcement. Allocated IPs remain here during backend failures.
         <td><b><a href="#networkloadbalancerstatusconditionsindex">conditions</a></b></td>
         <td>[]object</td>
         <td>
-          Conditions include Allocated, Programmed, and Ready with observedGeneration.<br/>
+          Conditions include Allocated, Programmed, Ready, and ConfigApplied with
+observedGeneration. ConfigApplied is False while the load balancer keeps
+serving its previous configuration until address allocation or the Network
+confirms the current generation.<br/>
         </td>
         <td>false</td>
       </tr><tr>

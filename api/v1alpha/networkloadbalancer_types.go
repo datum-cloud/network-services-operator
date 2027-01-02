@@ -5,11 +5,12 @@ package v1alpha
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 const (
-	NetworkLoadBalancerAllocated    = "Allocated"
-	NetworkLoadBalancerProgrammed   = "Programmed"
-	NetworkLoadBalancerReady        = "Ready"
-	NetworkLoadBalancerAnnounced    = "Announced"
-	NetworkLoadBalancerDNSPublished = "DNSPublished"
+	NetworkLoadBalancerAllocated     = "Allocated"
+	NetworkLoadBalancerProgrammed    = "Programmed"
+	NetworkLoadBalancerReady         = "Ready"
+	NetworkLoadBalancerAnnounced     = "Announced"
+	NetworkLoadBalancerDNSPublished  = "DNSPublished"
+	NetworkLoadBalancerConfigApplied = "ConfigApplied"
 )
 
 // NetworkLoadBalancerLocationSource selects locations by name or follows all
@@ -214,7 +215,10 @@ type NetworkLoadBalancerAddressRequestStatus struct {
 // NetworkLoadBalancerStatus distinguishes address allocation from programming
 // and announcement. Allocated IPs remain here during backend failures.
 type NetworkLoadBalancerStatus struct {
-	// Conditions include Allocated, Programmed, and Ready with observedGeneration.
+	// Conditions include Allocated, Programmed, Ready, and ConfigApplied with
+	// observedGeneration. ConfigApplied is False while the load balancer keeps
+	// serving its previous configuration until address allocation or the Network
+	// confirms the current generation.
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

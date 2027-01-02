@@ -356,7 +356,7 @@ func findOlderRouteClaimingBackend(ctx context.Context, cl client.Client,
 	// A listener cannot reserve return-path sockets before it has a usable
 	// address. In particular, a stalled allocation must not block a peer NLB.
 	endpoints = slices.DeleteFunc(slices.Clone(endpoints), func(endpoint networkLoadBalancerRouteEndpoint) bool {
-		return !listenerHasAllocatedVIP(parent, listener, endpoint.Location)
+		return !listenerHasAllocatedVIP(parent, listener, endpoint.Location, false)
 	})
 	if len(endpoints) == 0 {
 		return "", nil
@@ -467,13 +467,13 @@ func (c *backendClaimCache) claimedEndpoints(ctx context.Context, cl client.Clie
 		return nil, err
 	}
 	endpoints = slices.DeleteFunc(endpoints, func(endpoint networkLoadBalancerRouteEndpoint) bool {
-		return !listenerHasAllocatedVIP(parent, listener, endpoint.Location)
+		return !listenerHasAllocatedVIP(parent, listener, endpoint.Location, true)
 	})
 	c.endpoints[key] = endpoints
 	return endpoints, nil
 }
 
-func listenerHasAllocatedVIP(parent *networkingv1alpha.NetworkLoadBalancer, listener *networkingv1alpha.NetworkLoadBalancerListener, location string) bool {
+func listenerHasAllocatedVIP(parent *networkingv1alpha.NetworkLoadBalancer, listener *networkingv1alpha.NetworkLoadBalancerListener, location string, allowStale bool) bool {
 	for _, endpoint := range parent.Status.Endpoints {
 		if endpoint.Location != location || !slices.Contains(listener.AddressRefs, endpoint.RequestName) {
 			continue
@@ -481,7 +481,7 @@ func listenerHasAllocatedVIP(parent *networkingv1alpha.NetworkLoadBalancer, list
 		for _, address := range endpoint.Addresses {
 			allocated := apimeta.FindStatusCondition(address.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated)
 			if address.Value != "" && address.ClaimRef != nil &&
-				allocated != nil && allocated.Status == metav1.ConditionTrue && allocated.ObservedGeneration == parent.Generation {
+				allocated != nil && allocated.Status == metav1.ConditionTrue && (allowStale || allocated.ObservedGeneration == parent.Generation) {
 				return true
 			}
 		}

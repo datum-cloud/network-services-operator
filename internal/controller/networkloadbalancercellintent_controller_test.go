@@ -132,19 +132,19 @@ func TestCellIntentRequiresFreshPerLocationAllocation(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(),
 			testRouteNetworkService(), testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 
 	parent.Status.Endpoints[0].Addresses[0].Conditions[0].ObservedGeneration = 5
 	require.NoError(t, cl.Update(ctx, parent))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 
 	parent.Status.Endpoints[0].Location = "dfw"
 	require.NoError(t, cl.Update(ctx, parent))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, "dfw", desired[0].Spec.Location)
@@ -154,7 +154,7 @@ func TestCellIntentRequiresFreshPerLocationAllocation(t *testing.T) {
 	duplicate.Location = "ord"
 	parent.Status.Endpoints = append(parent.Status.Endpoints, duplicate)
 	require.NoError(t, cl.Update(ctx, parent))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 }
@@ -173,7 +173,7 @@ func TestCellIntentPublishesIPv4VIP(t *testing.T) {
 		WithObjects(route, parent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
 
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, networkingv1alpha.IPv4Protocol, desired[0].Spec.VIPFamily)
@@ -226,7 +226,7 @@ func TestCellIntentResolvesPortParentAndEquivalentNamespace(t *testing.T) {
 		WithObjects(older, parent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
 
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", older)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", older)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, "tcp", desired[0].Spec.Source.ListenerName)
@@ -234,7 +234,7 @@ func TestCellIntentResolvesPortParentAndEquivalentNamespace(t *testing.T) {
 
 	newer := testLoadBalancerRoute("newer", time.Unix(20, 0))
 	require.NoError(t, cl.Create(ctx, newer))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", newer)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", newer)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 }
@@ -253,7 +253,7 @@ func TestCellIntentWithholdsOversizedGalacticBackendSet(t *testing.T) {
 			fmt.Sprintf("fd00::%x/128", i+1)))
 	}
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).WithObjects(objects...).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, desired[0].Spec.State)
@@ -282,7 +282,7 @@ func TestCellIntentFailsClosedOnMissingIdentityAndOlderRoute(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(), testRouteNetworkService(), member).Build()
 
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, networkingv1alpha.NetworkLoadBalancerCellIntentWithdrawn, desired[0].Spec.State)
@@ -291,7 +291,7 @@ func TestCellIntentFailsClosedOnMissingIdentityAndOlderRoute(t *testing.T) {
 	member.Labels[networkingv1alpha.NetworkInterfaceSourceUIDLabel] = "source-member"
 	require.NoError(t, cl.Update(ctx, member))
 	require.NoError(t, cl.Create(ctx, testLoadBalancerRoute("older", time.Unix(10, 0))))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 }
@@ -312,7 +312,7 @@ func TestCellIntentDoesNotValidateConflictingBackendSocket(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(older, newer, firstParent, secondParent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", newer)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", newer)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 }
@@ -335,7 +335,7 @@ func TestCellIntentWithholdsMultipleVIPsOnOneListener(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 }
@@ -353,7 +353,7 @@ func TestCellIntentWithdrawsTwoAllocatedVIPsForOneRequest(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 2)
 	for _, intent := range desired {
@@ -380,7 +380,7 @@ func TestCellIntentWithholdsSameRouteSecondParentBackendClaim(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, firstParent, secondParent, readyIntentNetwork(), testRouteNetworkService(),
 			testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Equal(t, "edge", desired[0].Spec.Source.ParentName)
@@ -397,13 +397,13 @@ func TestCellIntentWithholdsAllocationFromOlderGeneration(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(),
 			testRouteNetworkService(), testRouteMember("member", true, "fd00::1/128")).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Empty(t, desired)
 
 	parent.Status.Endpoints[0].Addresses[0].Conditions[0].ObservedGeneration = 5
 	require.NoError(t, cl.Update(ctx, parent))
-	desired, err = buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err = buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 }
@@ -420,7 +420,7 @@ func TestCellIntentSkipsBackendsThatAreNotBound(t *testing.T) {
 	released.Status.Phase = networkingv1alpha.NetworkInterfacePhaseAvailable
 	cl := fake.NewClientBuilder().WithScheme(networkServiceTestScheme(t)).
 		WithObjects(route, parent, readyIntentNetwork(), testRouteNetworkService(), bound, released).Build()
-	desired, err := buildNetworkLoadBalancerCellIntents(ctx, cl, "project", "hub", route)
+	desired, _, err := buildNetworkLoadBalancerCellIntentSet(ctx, cl, "project", "hub", route)
 	require.NoError(t, err)
 	require.Len(t, desired, 1)
 	require.Len(t, desired[0].Spec.Backends, 1)

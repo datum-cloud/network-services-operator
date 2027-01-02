@@ -58,10 +58,14 @@ func (r *NetworkLoadBalancerCellIntentReconciler) Reconcile(ctx context.Context,
 	return r.reconcileParentIntents(ctx, string(req.ClusterName), nlbAuthoritativeClient(cl.GetClient(), cl.GetAPIReader()), req.NamespacedName)
 }
 
-func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, project, hubNamespace string, route *networkingv1alpha.NetworkLoadBalancerRoute) ([]networkingv1alpha.NetworkLoadBalancerCellIntent, error) {
+// buildNetworkLoadBalancerCellIntentSet also returns held intents: ones whose
+// Allocated or Network Ready condition is from an older generation. They are
+// published only if already serving.
+func buildNetworkLoadBalancerCellIntentSet(ctx context.Context, cl client.Client, project, hubNamespace string, route *networkingv1alpha.NetworkLoadBalancerRoute) ([]networkingv1alpha.NetworkLoadBalancerCellIntent, []networkingv1alpha.NetworkLoadBalancerCellIntent, error) {
+	var held []networkingv1alpha.NetworkLoadBalancerCellIntent
 	var peers networkingv1alpha.NetworkLoadBalancerRouteList
 	if err := cl.List(ctx, &peers, client.InNamespace(route.Namespace)); err != nil {
-		return nil, fmt.Errorf("list route owners: %w", err)
+		return nil, nil, fmt.Errorf("list route owners: %w", err)
 	}
 	var desired []networkingv1alpha.NetworkLoadBalancerCellIntent
 	claims := newBackendClaimCache()
@@ -74,7 +78,7 @@ func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, 
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		if !parent.DeletionTimestamp.IsZero() || parent.UID == "" {
 			continue
@@ -100,23 +104,24 @@ func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, 
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		ready := apimeta.FindStatusCondition(network.Status.Conditions, networkingv1alpha.NetworkReady)
-		if !network.DeletionTimestamp.IsZero() || ready == nil || ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != network.Generation {
+		if !network.DeletionTimestamp.IsZero() || ready == nil || ready.Status != metav1.ConditionTrue {
 			continue
 		}
+		stale := ready.ObservedGeneration != network.Generation
 		endpoints, err := resolveNetworkLoadBalancerRouteBackends(ctx, cl, route, &parent, listener)
 		var refError *networkLoadBalancerRouteReferenceError
 		if errors.As(err, &refError) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		owner, err := olderRouteClaimingBackend(ctx, cl, route, &parent, listener, endpoints, peers.Items, claims)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if owner != "" {
 			continue
@@ -155,9 +160,10 @@ func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, 
 						continue
 					}
 					allocated := apimeta.FindStatusCondition(allocation.Conditions, networkingv1alpha.NetworkLoadBalancerAllocated)
-					if allocated == nil || allocated.Status != metav1.ConditionTrue || allocated.ObservedGeneration != parent.Generation {
+					if allocated == nil || allocated.Status != metav1.ConditionTrue {
 						continue
 					}
+					addressStale := stale || allocated.ObservedGeneration != parent.Generation
 					vip, parseErr := netip.ParseAddr(allocation.Value)
 					if parseErr != nil || vip.Is4() != (allocation.Family == networkingv1alpha.IPv4Protocol) ||
 						vip.Is4In6() || vip.Zone() != "" || !vip.IsGlobalUnicast() ||
@@ -216,13 +222,17 @@ func buildNetworkLoadBalancerCellIntents(ctx context.Context, cl client.Client, 
 						}
 					}
 					intent.Name = networkLoadBalancerCellIntentName(intent.Spec)
+					if addressStale {
+						held = append(held, intent)
+						continue
+					}
 					desired = append(desired, intent)
 				}
 			}
 		}
 	}
 	withdrawConflictingCellIntents(desired)
-	return desired, nil
+	return desired, held, nil
 }
 
 // Status can temporarily contain two distinct VIP allocations for one

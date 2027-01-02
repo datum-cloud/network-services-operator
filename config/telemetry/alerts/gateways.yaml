@@ -168,6 +168,21 @@ spec:
         runbook_url: "https://github.com/datum-cloud/infra/blob/main/docs/runbooks/gateway-never-programmed.md"
         summary: "Gateway {{ $labels.resource_name }} has never reached Ready and has stopped paging"
 
+  - name: nso-federation
+    interval: 30s
+    rules:
+    - alert: NSOFederationMemberSilent
+      expr: nso_federation_member_silent == 1
+      for: 0s
+      labels:
+        severity: critical
+        service: network-services
+        team: delivery
+      annotations:
+        summary: "Federation member {{ $labels.member_cluster }} is not reporting Gateway status"
+        description: "Federation member {{ $labels.member_cluster }} has not reported status for any Gateway during the three-minute grace period. New Gateways, routes, and policies no longer wait for it. Restore its Gateway controller and status reporting."
+        runbook_url: "https://github.com/datum-cloud/network-services-operator/blob/main/docs/runbooks/gateway-readiness.md#nsofederationmembersilent"
+
   # TLS certificate health alerts fire on nso_* metrics emitted directly by the
   # NSO operator and extension server. They are available in the same Prometheus
   # that loads this rule, alongside the envoy_gateway_* metrics above.

@@ -109,7 +109,7 @@ func TestGateway_OneNoStatus(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
 	assert.Equal(t, "Pending", c["reason"])
-	assert.Equal(t, "Waiting on edge-c", c["message"])
+	assert.Equal(t, "Programmed on 2 of 3 clusters, waiting on edge-c", c["message"])
 }
 
 func TestGateway_OneEmptyStatus(t *testing.T) {
@@ -119,7 +119,7 @@ func TestGateway_OneEmptyStatus(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
 	assert.Equal(t, "Pending", c["reason"])
-	assert.Equal(t, "Waiting on edge-c", c["message"])
+	assert.Equal(t, "Programmed on 2 of 3 clusters, waiting on edge-c", c["message"])
 }
 
 func TestGateway_OneUnknown(t *testing.T) {
@@ -127,7 +127,7 @@ func TestGateway_OneUnknown(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
 	assert.Equal(t, "Pending", c["reason"])
-	assert.Equal(t, "Waiting on edge-b", c["message"])
+	assert.Equal(t, "Programmed on 2 of 3 clusters, not ready on edge-b", c["message"])
 }
 
 func TestGateway_MissingConditionType(t *testing.T) {
@@ -135,7 +135,7 @@ func TestGateway_MissingConditionType(t *testing.T) {
 	c := programmed(got)
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
-	assert.Equal(t, "Waiting on edge-b", c["message"])
+	assert.Equal(t, "Programmed on 2 of 3 clusters, waiting on edge-b", c["message"])
 	a := condition(got, []string{"status", "conditions"}, "Accepted")
 	require.NotNil(t, a)
 	assert.Equal(t, "True", a["status"])
@@ -174,7 +174,7 @@ func TestGateway_ListenerMissingOnOne(t *testing.T) {
 	c := listenerCondition(https, "Programmed")
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
-	assert.Equal(t, "Waiting on edge-b", c["message"])
+	assert.Equal(t, "Programmed on 1 of 2 clusters, waiting on edge-b", c["message"])
 	http := listener(got, "http")
 	require.NotNil(t, http)
 	assert.Equal(t, "True", listenerCondition(http, "Programmed")["status"])
@@ -229,7 +229,7 @@ func TestGateway_AllWaitingStillCarriesLastTransitionTime(t *testing.T) {
 	c := programmed(runGateway(t, []workv1alpha2.AggregatedStatusItem{item("edge-a", a), item("edge-b", b)}))
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
-	assert.Equal(t, "Waiting on edge-a, edge-b", c["message"])
+	assert.Equal(t, "Programmed on 0 of 2 clusters, not ready on edge-a, edge-b", c["message"])
 	assert.Equal(t, "2026-01-02T00:00:00Z", c["lastTransitionTime"])
 }
 

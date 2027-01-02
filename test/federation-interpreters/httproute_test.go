@@ -97,7 +97,7 @@ func TestHTTPRoute_ParentMissingOnOne(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "Unknown", c["status"])
 	assert.Equal(t, "Pending", c["reason"])
-	assert.Equal(t, "Waiting on edge-b", c["message"])
+	assert.Equal(t, "Accepted on 1 of 2 clusters, waiting on edge-b", c["message"])
 }
 
 func TestHTTPRoute_TwoParents(t *testing.T) {

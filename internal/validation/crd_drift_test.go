@@ -23,22 +23,26 @@ const (
 	installedHTTPRouteCRDKey = "gateway.networking.k8s.io_httproutes.yaml"
 )
 
-var gatewayAPIResourceURL = regexp.MustCompile(`^https://raw\.githubusercontent\.com/kubernetes-sigs/gateway-api/refs/tags/([^/]+)/(config/crd/[^/]+/[^/]+\.yaml)$`)
+var gatewayAPIResourceFile = regexp.MustCompile(`^gateway\.networking\.k8s\.io_[a-z]+\.yaml$`)
 
 func TestGatewayAPICRDsMatchGoModule(t *testing.T) {
-	_, moduleVersion := gatewayAPIModule(t)
+	moduleDir, moduleVersion := gatewayAPIModule(t)
 	for file, ref := range installedGatewayAPICRDs(t) {
 		assert.Equal(t, moduleVersion, ref.version, "%s is installed from gateway-api %s, but go.mod requires %s", file, ref.version, moduleVersion)
+		installed, err := os.ReadFile(ref.path)
+		require.NoError(t, err)
+		upstream, err := os.ReadFile(filepath.Join(moduleDir, "config", "crd", ref.channel, file))
+		require.NoError(t, err)
+		assert.Equal(t, string(upstream), string(installed), "%s does not match the gateway-api module CRD", file)
 	}
 }
 
 func TestHTTPProxySchemaFitsInstalledHTTPRoute(t *testing.T) {
-	moduleDir, _ := gatewayAPIModule(t)
 	installed, ok := installedGatewayAPICRDs(t)[installedHTTPRouteCRDKey]
 	require.True(t, ok, "%s does not install %s", gatewayCRDKustomization, installedHTTPRouteCRDKey)
 
 	proxyRule := crdRuleSchema(t, httpProxyCRDPath, "v1alpha")
-	routeRule := crdRuleSchema(t, filepath.Join(moduleDir, installed.path), "v1")
+	routeRule := crdRuleSchema(t, installed.path, "v1")
 
 	problems := httpProxyRuleFitsHTTPRouteRule(proxyRule, routeRule)
 	for _, p := range problems {
@@ -194,6 +198,7 @@ func describeBound(v *int64) string {
 
 type gatewayAPIResource struct {
 	version string
+	channel string
 	path    string
 }
 
@@ -209,13 +214,24 @@ func installedGatewayAPICRDs(t *testing.T) map[string]gatewayAPIResource {
 	require.NoError(t, yaml.Unmarshal(data, &kustomization))
 
 	resources := map[string]gatewayAPIResource{}
-	for _, r := range kustomization.Resources {
-		if !strings.Contains(r, "kubernetes-sigs/gateway-api") {
+	for _, resource := range kustomization.Resources {
+		if !gatewayAPIResourceFile.MatchString(resource) {
 			continue
 		}
-		m := gatewayAPIResourceURL.FindStringSubmatch(r)
-		require.NotNil(t, m, "%s: gateway-api resource %q is not a pinned raw CRD URL", gatewayCRDKustomization, r)
-		resources[filepath.Base(m[2])] = gatewayAPIResource{version: m[1], path: m[2]}
+		path := filepath.Join(filepath.Dir(gatewayCRDKustomization), resource)
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var crd struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		require.NoError(t, yaml.Unmarshal(raw, &crd))
+		version := crd.Metadata.Annotations["gateway.networking.k8s.io/bundle-version"]
+		channel := crd.Metadata.Annotations["gateway.networking.k8s.io/channel"]
+		require.NotEmpty(t, version, "%s has no bundle-version annotation", path)
+		require.Contains(t, []string{"standard", "experimental"}, channel, "%s has an unexpected channel annotation", path)
+		resources[filepath.Base(resource)] = gatewayAPIResource{version: version, channel: channel, path: path}
 	}
 	require.NotEmpty(t, resources, "%s installs no gateway-api CRDs", gatewayCRDKustomization)
 	return resources

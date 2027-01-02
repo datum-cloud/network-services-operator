@@ -30,14 +30,10 @@ import (
 	downstreamclient "go.datum.net/network-services-operator/internal/downstreamclient"
 )
 
-var installedGatewayAPICRDURL = regexp.MustCompile(`^https://raw\.githubusercontent\.com/kubernetes-sigs/gateway-api/refs/tags/[^/]+/(config/crd/[^/]+/[^/]+\.yaml)$`)
+var installedGatewayAPICRDFile = regexp.MustCompile(`^gateway\.networking\.k8s\.io_[a-z]+\.yaml$`)
 
 func installedGatewayAPICRDPaths(t *testing.T) []string {
 	t.Helper()
-
-	moduleDir, err := goModuleDir("sigs.k8s.io/gateway-api")
-	require.NoError(t, err)
-	require.NotEmpty(t, moduleDir)
 
 	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "gateway", "kustomization.yaml"))
 	require.NoError(t, err)
@@ -48,8 +44,8 @@ func installedGatewayAPICRDPaths(t *testing.T) []string {
 
 	var paths []string
 	for _, resource := range kustomization.Resources {
-		if m := installedGatewayAPICRDURL.FindStringSubmatch(resource); m != nil {
-			paths = append(paths, filepath.Join(moduleDir, m[1]))
+		if installedGatewayAPICRDFile.MatchString(resource) {
+			paths = append(paths, filepath.Join("..", "..", "config", "crd", "gateway", resource))
 		}
 	}
 	require.NotEmpty(t, paths, "no gateway-api CRDs found in the gateway kustomization")

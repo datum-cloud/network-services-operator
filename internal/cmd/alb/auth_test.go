@@ -3,6 +3,9 @@
 package alb
 
 import (
+	"context"
+	"io"
+	"strings"
 	"testing"
 
 	envoygatewayv1alpha1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -19,6 +22,66 @@ import (
 	"go.datum.net/network-services-operator/internal/cmd/alb/spec"
 	"go.datum.net/network-services-operator/internal/cmd/alb/util"
 )
+
+func TestAuthSetMovesExistingGatewayPolicyToProxyRoute(t *testing.T) {
+	policy := spec.BuildSecurityPolicy("my-app", "My App")
+	policy.Spec.TargetRefs[0].Kind = "Gateway"
+	secret, err := spec.BuildBasicAuthSecret("my-app", []spec.BasicAuthUser{{Username: "admin", Password: "old-password"}})
+	require.NoError(t, err)
+	c := newAuthTestClient(t, twoRuleProxy(), policy, secret)
+
+	restore := withTestClient(c)
+	defer restore()
+
+	root := Command()
+	root.SetArgs([]string{"auth", "set", "my-app", "--user", "admin", "--password-stdin", "--project", "demo", "--yes"})
+	root.SetIn(strings.NewReader("new-password\n"))
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	require.NoError(t, root.Execute())
+
+	updatedPolicy := &envoygatewayv1alpha1.SecurityPolicy{}
+	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "my-app"}, updatedPolicy))
+	require.Len(t, updatedPolicy.Spec.TargetRefs, 1)
+	assert.Equal(t, gatewayv1.GroupName, string(updatedPolicy.Spec.TargetRefs[0].Group))
+	assert.Equal(t, gatewayv1.Kind("HTTPRoute"), updatedPolicy.Spec.TargetRefs[0].Kind)
+	assert.Equal(t, gatewayv1.ObjectName("my-app"), updatedPolicy.Spec.TargetRefs[0].Name)
+	assert.Nil(t, updatedPolicy.Spec.TargetRefs[0].SectionName)
+	assert.Equal(t, policy.Spec.BasicAuth, updatedPolicy.Spec.BasicAuth)
+
+	updatedSecret := &corev1.Secret{}
+	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "my-app-basic-auth"}, updatedSecret))
+	expectedSecret, err := spec.BuildBasicAuthSecret("my-app", []spec.BasicAuthUser{{Username: "admin", Password: "new-password"}})
+	require.NoError(t, err)
+	assert.Equal(t, expectedSecret.Data, updatedSecret.Data)
+}
+
+func TestAuthSetDryRunPreservesExistingPolicy(t *testing.T) {
+	policy := spec.BuildSecurityPolicy("my-app", "My App")
+	policy.Spec.TargetRefs[0].Kind = "Gateway"
+	secret, err := spec.BuildBasicAuthSecret("my-app", []spec.BasicAuthUser{{Username: "admin", Password: "old-password"}})
+	require.NoError(t, err)
+	c := newAuthTestClient(t, twoRuleProxy(), policy, secret)
+
+	restore := withTestClient(c)
+	defer restore()
+
+	root := Command()
+	root.SetArgs([]string{"auth", "set", "my-app", "--user", "admin", "--password-stdin", "--dry-run", "--project", "demo", "--yes"})
+	root.SetIn(strings.NewReader("new-password\n"))
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	require.NoError(t, root.Execute())
+
+	updatedPolicy := &envoygatewayv1alpha1.SecurityPolicy{}
+	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "my-app"}, updatedPolicy))
+	require.Len(t, updatedPolicy.Spec.TargetRefs, 1)
+	assert.Equal(t, gatewayv1.Kind("Gateway"), updatedPolicy.Spec.TargetRefs[0].Kind)
+
+	updatedSecret := &corev1.Secret{}
+	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "my-app-basic-auth"}, updatedSecret))
+	assert.Equal(t, secret.Data, updatedSecret.Data)
+}
 
 func twoRuleProxy() *networkingv1alpha.HTTPProxy {
 	rule := func(name, path string) networkingv1alpha.HTTPProxyRule {

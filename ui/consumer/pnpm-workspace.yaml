@@ -27,5 +27,5 @@ overrides:
   '@module-federation/dts-plugin>adm-zip': 0.6.3
   '@module-federation/dts-plugin>undici': 7.30.5
   ws: 8.23.4
-  dompurify: 3.5.2
+  dompurify: 3.5.3
   parse5: 8.1.1

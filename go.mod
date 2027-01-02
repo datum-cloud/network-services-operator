@@ -11,7 +11,7 @@ require (
 	github.com/cncf/xds/go v0.0.0-20261229163640-f084f7676d01
 	github.com/domainr/whois v0.1.0
 	github.com/envoyproxy/gateway v1.8.6
-	github.com/envoyproxy/gateway/test v0.0.0-20260617000843-7e4492d9a99e
+	github.com/envoyproxy/gateway/test v0.0.0-20261231091821-47915cf0b7c8
 	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20260409050421-3f47accd6e14
 	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be
 	github.com/go-logr/logr v1.4.4
